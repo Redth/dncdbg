@@ -66,7 +66,7 @@ public static class PrivateBootstrapPolicy
         return new(observed.RuntimeVersion, platform, true, null, Bootstrap, observed,
             "Native-hosted, private build-pinned CoreCLR; the same target agent and generated model as mobile.",
             RemoteContract.ModelVersion, "coreclr",
-            ["sourceBreakpoints", "threads", "modules", "scopes", "variables", "safeEvaluate", "pause", "stepIn", "next", "stepOut", "exceptions"]);
+            ["sourceBreakpoints", "threads", "modules", "scopes", "variables", "safeEvaluate", "pause", "stepIn", "next", "stepOut", "exceptions", "hotReload-v1", "hotReload-lease-v1"]);
     }
 
     public static string? Validate(PrivateBootstrapIdentity observed, IReadOnlyCollection<string> exports)

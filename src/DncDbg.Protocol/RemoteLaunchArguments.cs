@@ -11,11 +11,21 @@ public sealed class RemoteLaunchArguments
     public string AssetsPath { get; set; } = "";
     public string OutputPath { get; set; } = "";
     public Dictionary<string, string>? SourceFileMap { get; set; }
+    public string[] HotReloadModules { get; set; } = [];
     public RemoteTargetArguments? Target { get; set; }
     public RemoteTunnelArguments? Tunnel { get; set; }
     public int StartupTimeoutSeconds { get; set; } = 60;
     [JsonExtensionData] public Dictionary<string, JsonElement>? Additional { get; set; }
 }
+
+public sealed record ApplyHotReloadArguments(
+    int Version, string SessionId, string ModuleId, long LoadGeneration, string Mvid,
+    int Generation, string UpdateId, string Metadata, string Il, string Pdb, long LeaseId = 0);
+
+public sealed record AcquireHotReloadLeaseArguments(
+    int Version, string SessionId, string ModuleId, long LoadGeneration, string Mvid, int Generation);
+
+public sealed record HotReloadLeaseArguments(string SessionId, long LeaseId);
 
 public sealed class RemoteTargetArguments
 {

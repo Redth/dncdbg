@@ -98,6 +98,18 @@ generation and route ports; credentials are never DAP output.
   credential and route removal without inventing target cleanup success.
 - Existing framing/authentication/lease contracts and native ownership fakes
   remain additional negatives, not substitutes for these runtime tests.
+- **Debugger-driven Hot Reload:** `--case hot-reload` runs the two-generation
+  ordinary/held update, lease-loss and primitive-local direct/proxy gates.
+  `--case primitive-locals` selects just the nullable instance-handler updates:
+  retained state, real module-wide native leases, updated PDB breakpoints/stacks,
+  primitive/string locals at two IL offsets, safe evaluation and stale handles.
+  `--primitive-local-deltas DIRECTORY` is a test-only input for an owned
+  precompiled handler fixture, not a product compiler. Its bundle contains
+  `HandlerValue.dll/pdb`, `Handler.cs`, contiguous `request-N.json` and
+  `source-N.txt` files, starting at generation 1 and source 0. Optional
+  `source-map.json` maps original PDB source paths to owned copies.
+  See [the admission limits](../../docs/hot-reload.md); desktop execution is
+  not Android qualification or runtime metadata-handler notification.
 
 Ordinary **Release** adapter binaries run the positive direct/proxy proofs.
 Both publishes use run-owned, separate intermediate/build directories so a

@@ -64,6 +64,8 @@ Consumers updating a vendored debugger must rebuild the adapter/provider and
 the app's managed startup policy, rebuild and package the matching RID-native
 agent with its generated `dncdbg-agent.json`, then reseal the final APK's
 `dncdbg-package.json`. Updating only a host-side version string is insufficient.
+For model-7 agents, see the [held-lease Hot Reload contract](hot-reload.md)
+for module opt-in, authenticated feature discovery, and validation limits.
 
 ## Common launch settings
 

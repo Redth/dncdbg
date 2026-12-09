@@ -32,6 +32,10 @@ internal sealed class RemoteSession : IDisposable
     private int nextHandle;
     private RemoteStop? stop;
     private RemoteSymbols symbols = null!;
+    private RemoteHotReloadSymbols? hotReload;
+    private bool hotReloadApplied;
+    private long hotReloadLeaseId;
+    public bool RequiresTermination => Volatile.Read(ref hotReloadApplied) || Interlocked.Read(ref hotReloadLeaseId) != 0;
     private RemoteLifecycle lifecycle = null!;
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource pollStop = new();
@@ -78,6 +82,12 @@ internal sealed class RemoteSession : IDisposable
             Wait(lifecycle.ConnectAsync(startup.Token));
             foreach (RemoteConfiguration chunk in symbols.ConfigurationChunks())
                 Wait(Client.RequestConfigureAsync(chunk, startup.Token));
+            if (options.HotReloadModules.Length > 0)
+            {
+                Require("hotReload-v1");
+                hotReload = new(symbols, options.AssetsPath, options.HotReloadModules);
+                Wait(Client.RequestEnableHotReloadAsync(new(RemoteHotReloadSymbols.Version, options.HotReloadModules), startup.Token));
+            }
         }
         catch (Exception startup)
         {
@@ -262,7 +272,9 @@ internal sealed class RemoteSession : IDisposable
     {
         // A synchronous RPC can own stateGate. Signal cancellation before
         // acquiring it so shutdown can interrupt that RPC instead of waiting.
-        if (request.Command is "terminate" or "detach" or "disconnect") Cancel();
+        bool rejectedDetach = RequiresTermination && (request.Command == "detach" ||
+            request.Command == "disconnect" && request.GetArguments<DisconnectArguments>()?.TerminateDebuggee == false);
+        if (!rejectedDetach && request.Command is ("terminate" or "detach" or "disconnect")) Cancel();
         if (request.Command == "restart") return DispatchCore(request, out after);
         lock (stateGate) return DispatchCore(request, out after);
     }
@@ -328,10 +340,15 @@ internal sealed class RemoteSession : IDisposable
                 {
                     TotalFrames = stack.TotalFrames,
                     StackFrames = stack.Frames
-                        .Select(f => new StackFrame
+                        .Select(f =>
                         {
-                            Id = Handle(f.Handle, true), Name = f.Name, Line = f.Line > 0 ? toClientLine(f.Line) : 0, Column = 1,
-                            Source = f.Source == null ? null : new Source { Name = Path.GetFileName(f.Source), Path = f.Source, SourceReference = 0 },
+                            bool currentSource = f.Source != null && symbols.IsSourceCurrent(f);
+                            return new StackFrame
+                            {
+                                Id = Handle(f.Handle, true), Name = f.Name + (f.Source != null && !currentSource ? " [source changed or unavailable]" : ""),
+                                Line = currentSource && f.Line > 0 ? toClientLine(f.Line) : 0, Column = 1,
+                                Source = !currentSource ? null : new Source { Name = Path.GetFileName(f.Source), Path = f.Source, SourceReference = 0 },
+                            };
                         }).ToArray(),
                 };
             }
@@ -399,14 +416,94 @@ internal sealed class RemoteSession : IDisposable
                 return new ExceptionInfoResponseBody { ExceptionId = exception.Type, Description = exception.Description, BreakMode = exception.BreakMode };
             }
             case "dotnet/info":
-                return new { remote = Client.Capabilities, debuggeeProcessId = lifecycle.ProcessId,
+                return new { framingVersion = RemoteProtocol.Version, remote = Client.Capabilities, debuggeeProcessId = lifecycle.ProcessId,
                     sessionId = lifecycle.SessionId, artifactsPath = lifecycle.ArtifactsPath, route = lifecycle.Route };
+            case "dotnet/hotReloadStatus":
+                Require("hotReload-v1");
+                return new { sessionId = lifecycle.SessionId, status = Wait(Client.RequestHotReloadStatusAsync(new(), Token)) };
+            case "dotnet/acquireHotReloadLease":
+            {
+                Require("hotReload-lease-v1");
+                if (hotReload == null) throw new NotSupportedException("Select remote.hotReloadModules before launch.");
+                var args = request.GetArguments<AcquireHotReloadLeaseArguments>() ?? throw new ArgumentException("Lease arguments are required.");
+                if (args.SessionId != lifecycle.SessionId || args.Version != RemoteHotReloadSymbols.Version)
+                    throw new ArgumentException("Hot Reload protocol version or session generation mismatch.");
+                RemoteHotReloadLease lease = Wait(Client.RequestAcquireHotReloadLeaseAsync(new(args.Version, Current().Id,
+                    args.ModuleId, args.LoadGeneration, args.Mvid, args.Generation), Token));
+                Interlocked.Exchange(ref hotReloadLeaseId, lease.Id);
+                return new { sessionId = lifecycle.SessionId, lease };
+            }
+            case "dotnet/hotReloadLeaseStatus":
+            case "dotnet/releaseHotReloadLease":
+            {
+                Require("hotReload-lease-v1");
+                var args = request.GetArguments<HotReloadLeaseArguments>() ?? throw new ArgumentException("Lease identity is required.");
+                if (args.SessionId != lifecycle.SessionId || args.LeaseId <= 0 || args.LeaseId != Interlocked.Read(ref hotReloadLeaseId))
+                    throw new ArgumentException("Stale Hot Reload lease/session identity.");
+                if (request.Command == "dotnet/hotReloadLeaseStatus")
+                    return new { sessionId = lifecycle.SessionId, lease = Wait(Client.RequestHotReloadLeaseStatusAsync(new(args.LeaseId), Token)) };
+                Wait(Client.RequestReleaseHotReloadLeaseAsync(new(args.LeaseId), Token));
+                Interlocked.Exchange(ref hotReloadLeaseId, 0);
+                return null;
+            }
+            case "dotnet/applyHotReload":
+            {
+                Require("hotReload-v1");
+                if (hotReload == null) throw new NotSupportedException("Select remote.hotReloadModules before launch.");
+                var args = request.GetArguments<ApplyHotReloadArguments>() ?? throw new ArgumentException("Hot Reload arguments are required.");
+                if (args.Version != RemoteHotReloadSymbols.Version || args.SessionId != lifecycle.SessionId)
+                    throw new ArgumentException("Hot Reload protocol version or session generation mismatch.");
+                RemoteHotReloadStatus status = Wait(Client.RequestHotReloadStatusAsync(new(), Token));
+                RemoteHotReloadModule module = status.Modules.Single(m => m.Id == args.ModuleId);
+                if (module.Mvid != args.Mvid || module.LoadGeneration != args.LoadGeneration || module.Generation != args.Generation)
+                    throw new InvalidOperationException("Stale Hot Reload module/load/update generation.");
+                byte[] Decode(string value)
+                {
+                    if (value is null || value.Length > (RemoteHotReloadSymbols.MaximumDeltaBytes + 2) / 3 * 4)
+                        throw new ArgumentException("Hot Reload delta exceeds the protocol limit.");
+                    byte[] bytes = Convert.FromBase64String(value);
+                    if (Convert.ToBase64String(bytes) != value) throw new ArgumentException("Hot Reload requires canonical base64.");
+                    return bytes;
+                }
+                using var pending = hotReload.Prepare(module, Current().Id, args.UpdateId,
+                    Decode(args.Metadata), Decode(args.Il), Decode(args.Pdb));
+                if (pending.Request.Methods.Any(method => method.Variables.Any(variable => !variable.Parameter)) &&
+                    (args.LeaseId <= 0 || args.LeaseId != Interlocked.Read(ref hotReloadLeaseId)))
+                    return new RemoteHotReloadResult(args.UpdateId, "Rejected", args.Generation,
+                        "HotReloadLeaseRequiredForLocals");
+                RemoteHotReloadResult result;
+                try
+                {
+                    result = Wait(Client.RequestApplyHotReloadAsync(pending.Request with { LeaseId = args.LeaseId }, Token));
+                    pending.Acknowledge(result);
+                }
+                catch (Exception error)
+                {
+                    // A missing/unusable acknowledgment is not a rejected edit.
+                    // The runtime may already have changed: do not retry/resume.
+                    handles.Clear();
+                    after = () => CloseAfterResponse(true);
+                    log($"Hot Reload acknowledgment is uncertain: {error}");
+                    return new RemoteHotReloadResult(args.UpdateId, "RestartRequired", args.Generation,
+                        "Runtime outcome is uncertain; discard the compiler baseline and restart.");
+                }
+                if (result.Disposition == "Applied")
+                {
+                    hotReloadApplied = true;
+                    handles.Clear();
+                    connection.SendEvent("invalidated", new { areas = new[] { "stacks", "variables" } });
+                }
+                if (result.Disposition == "RestartRequired") after = () => CloseAfterResponse(true);
+                return result;
+            }
 #if DNCDBG_REMOTE_TEST_HOOKS
             case "dotnet/testCloseTunnel":
                 Wait(lifecycle.CloseTunnelAsync());
                 return null;
 #endif
             case "restart":
+                if (Interlocked.Read(ref hotReloadLeaseId) != 0)
+                    throw new InvalidOperationException("Release the held Hot Reload lease before restarting, or terminate the target.");
                 if (request.Arguments is { } restart && restart.TryGetProperty("arguments", out _))
                     throw new NotSupportedException("Changing remote launch configuration during restart is not implemented; start a new session.");
                 Restart();
@@ -416,10 +513,13 @@ internal sealed class RemoteSession : IDisposable
                 after = () => CloseAfterResponse(true);
                 return null;
             case "detach":
+                if (RequiresTermination) throw new NotSupportedException("A held update lease or applied Hot Reload requires owned termination, not detach.");
                 Cancel();
                 after = () => CloseAfterResponse(false);
                 return null;
             case "disconnect":
+                if (RequiresTermination && request.GetArguments<DisconnectArguments>()?.TerminateDebuggee == false)
+                    throw new NotSupportedException("CoreCLR cannot detach after Hot Reload; terminate the owned target instead.");
                 after = () => CloseAfterResponse(request.GetArguments<DisconnectArguments>()?.TerminateDebuggee ?? true);
                 return null;
             default:
@@ -445,6 +545,10 @@ internal sealed class RemoteSession : IDisposable
             CheckOpen();
             StopPolling();
             Wait(lifecycle.CloseAsync(terminate: true));
+            hotReload?.Dispose();
+            hotReload = null;
+            hotReloadApplied = false;
+            Interlocked.Exchange(ref hotReloadLeaseId, 0);
             CheckOpen();
             pollStop.Dispose();
             pollStop = new();
@@ -467,7 +571,7 @@ internal sealed class RemoteSession : IDisposable
             {
                 StopPolling();
                 try { if (lifecycle != null) Wait(lifecycle.CloseAsync(terminate)); }
-                finally { Invalidate(); SendTerminated(); }
+                finally { hotReload?.Dispose(); hotReload = null; Invalidate(); SendTerminated(); }
             }
         }
     }

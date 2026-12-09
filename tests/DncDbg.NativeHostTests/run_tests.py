@@ -96,6 +96,14 @@ class Proof:
         self.run("dotnet", "tests/DncDbg.RemoteTests/bin/Release/net10.0/DncDbg.RemoteTests.dll",
                  "--native-host-capabilities", self.runtime)
         self.run("dotnet", "build", HERE / "Payload/Payload.csproj", "-c", "Debug", "--nologo", "-v:q")
+        self.deltas = self.output / "hot-reload-deltas"
+        self.run("dotnet", "tests/DncDbg.RemoteTests/bin/Release/net10.0/DncDbg.RemoteTests.dll",
+                 "--hot-reload-contracts", self.deltas)
+        for name in ("HotReloadValue.dll", "HotReloadValue.pdb"):
+            shutil.copy2(self.deltas / name, self.payload / name)
+        self.local_deltas = self.args.primitive_local_deltas or self.deltas / "instance-boundary/nullable-primitive-locals"
+        for name in ("HandlerValue.dll", "HandlerValue.pdb"):
+            shutil.copy2(self.local_deltas / name, self.payload / name)
         native = self.payload / "runtimes" / self.rid / "native"
         native.mkdir(parents=True, exist_ok=True)
         self.run("c++", "-dynamiclib" if self.rid.startswith("osx") else "-shared", "-fPIC",
@@ -130,10 +138,11 @@ class Proof:
         self.run("dotnet", "publish", ROOT / "src/DncDbg.Dap", "-c", "Debug",
                  "-p:DncDbgTestHooks=true", "--artifacts-path", self.output / "compilation",
                  "-o", self.fault_adapter.parent, "--nologo", "-v:q")
-        self.run("dotnet", "tests/DncDbg.RemoteTests/bin/Release/net10.0/DncDbg.RemoteTests.dll", "--tunnel-contracts")
-        self.checks.append("real-tcp-provider-contracts")
-        self.run("dotnet", "tests/DncDbg.RemoteTests/bin/Release/net10.0/DncDbg.RemoteTests.dll")
-        self.run(sys.executable, "src/DncDbg.Remote.Target/build.py", "--test-host")
+        if self.args.case not in ("hot-reload", "primitive-locals"):
+            self.run("dotnet", "tests/DncDbg.RemoteTests/bin/Release/net10.0/DncDbg.RemoteTests.dll", "--tunnel-contracts")
+            self.checks.append("real-tcp-provider-contracts")
+            self.run("dotnet", "tests/DncDbg.RemoteTests/bin/Release/net10.0/DncDbg.RemoteTests.dll")
+            self.run(sys.executable, "src/DncDbg.Remote.Target/build.py", "--test-host")
 
     def options(self, directory, provider, gate=None, listen=0):
         tunnel = {"provider": "proxy" if provider == "localTcpProxy" else "loopback",
@@ -167,8 +176,10 @@ class Proof:
         require(json.loads((self.session(info) / "payload-closure.json").read_text()) ==
                 {"Native": 42, "Resource": "closure-fr", "Content": "closure-content"},
                 "deployed target executes nested native library, satellite resource and content closure")
-        require(info["remote"]["provider"] == "coreclr" and info["remote"]["modelVersion"] == 5,
-                "actual native host advertises the same private provider/generated model")
+        require(info["remote"]["provider"] == "coreclr" and info["framingVersion"] == 1 and
+                info["remote"]["modelVersion"] == 7 and
+                {"hotReload-v1", "hotReload-lease-v1"}.issubset(info["remote"]["features"]),
+                "actual native host advertises the authenticated framing, model and held-lease features")
         return breakpoint, info, line
 
     def session(self, info):
@@ -262,6 +273,239 @@ class Proof:
         finally:
             dap.close()
             (directory / "dap.json").write_text(json.dumps(dap.transcript, indent=2))
+
+    def hot_reload(self, provider, leased=False):
+        directory = self.output / ("hot-reload-" + provider + ("-lease" if leased else ""))
+        directory.mkdir()
+        dap = self.dap(directory, self.adapter)
+        source = self.deltas / "Value.cs"
+        source.write_bytes((self.deltas / "source-0.txt").read_bytes())
+        first = json.loads((self.deltas / "request-1.json").read_text())
+        try:
+            options = self.options(directory, provider)
+            options["hotReloadModules"] = [first["mvid"]]
+            _, info, _ = self.start(dap, options)
+            session = self.session(info)
+            self.command(session, 1, "hotreload")
+            require(self.result(session, 1) == "41", "real attached module executes its original method body")
+            self.command(session, 2, "scenario")
+            stopped, old_frame = self.stack(dap)
+            status = dap.request("dotnet/hotReloadStatus")
+            require(status["sessionId"] == info["sessionId"] and status["status"]["version"] == 1,
+                    "Hot Reload has explicit session and protocol negotiation")
+            module = next(m for m in status["status"]["modules"] if m["mvid"] == first["mvid"])
+            require(module["enabled"] and module["jitFlags"] == 7 and module["generation"] == 0,
+                    "true load callback verified all required EnC JIT flags")
+
+            def request(generation):
+                result = json.loads((self.deltas / f"request-{generation}.json").read_text())
+                result.update({"sessionId": info["sessionId"], "moduleId": module["id"],
+                               "loadGeneration": module["loadGeneration"]})
+                return result
+
+            for generation in (1, 2):
+                delta = request(generation)
+                source.write_bytes((self.deltas / f"source-{generation}.txt").read_bytes())
+                lease = None
+                if leased:
+                    lease_request = {key: delta[key] for key in
+                                     ("version", "sessionId", "moduleId", "loadGeneration", "mvid", "generation")}
+                    lease = dap.request("dotnet/acquireHotReloadLease", lease_request)["lease"]
+                    lease_identity = {"sessionId": info["sessionId"], "leaseId": lease["id"]}
+                    require(lease["isHeld"] and lease["hasCompleteStackInformation"] and
+                            lease["activeMethodTokens"] == [] and lease["generation"] == generation - 1,
+                            "complete runtime module stacks admit an explicit held acquisition-generation lease")
+                    dap.request("dotnet/acquireHotReloadLease", lease_request, success=False)
+                    dap.request("continue", {"threadId": stopped["threadId"]}, success=False)
+                    dap.request("next", {"threadId": stopped["threadId"]}, success=False)
+                    dap.request("restart", success=False)
+                    dap.request("disconnect", {"terminateDebuggee": False}, success=False)
+                    rejected = dap.request("dotnet/applyHotReload", delta)
+                    require(rejected["disposition"] == "Rejected" and rejected["generation"] == generation - 1,
+                            "another updater without the held lease cannot mutate the module")
+                    delta["leaseId"] = lease["id"]
+                result = dap.request("dotnet/applyHotReload", delta)
+                require(result["disposition"] == "Applied" and result["generation"] == generation and
+                        result["updateId"] == delta["updateId"], "real CLR ApplyChanges and code-version acknowledgment")
+                dap.request("scopes", {"frameId": old_frame["id"]}, success=False)
+                updated_line = 4 + generation
+                bp = dap.request("setBreakpoints", {"source": {"path": str(source)},
+                                                  "breakpoints": [{"line": updated_line}]})["breakpoints"][0]
+                require(bp["verified"], "new portable-PDB generation rebinds an updated-source breakpoint")
+                if leased:
+                    require(dap.request("dotnet/hotReloadLeaseStatus", lease_identity)["lease"] == lease,
+                            "Applied keeps the lease held with its original generation for producer outcome commit")
+                    dap.request("continue", {"threadId": stopped["threadId"]}, success=False)
+                    dap.request("dotnet/releaseHotReloadLease", lease_identity)
+                    dap.request("dotnet/hotReloadLeaseStatus", lease_identity, success=False)
+                dap.request("continue", {"threadId": stopped["threadId"]})
+                require(self.result(session, generation * 2) == "42", "unmodified caller completes after the update")
+                self.command(session, generation * 2 + 1, "hotreload")
+                stopped, frame = self.stack(dap)
+                require(frame["source"]["path"] == str(source) and frame["line"] == updated_line and
+                        stopped["hitBreakpointIds"] == [bp["id"]],
+                        "updated IL hits the real source breakpoint and stack maps the correct code generation")
+                if generation == 1:
+                    rejected = dap.request("dotnet/applyHotReload", request(2))
+                    require(rejected["disposition"] == "Rejected" and rejected["generation"] == 1 and
+                            rejected["message"] == "HotReloadActiveMethodUnsupported",
+                            "an active updated method rejects remapping before runtime mutation")
+                    if leased:
+                        active_request = {key: request(2)[key] for key in
+                                          ("version", "sessionId", "moduleId", "loadGeneration", "mvid", "generation")}
+                        dap.request("dotnet/acquireHotReloadLease", active_request, success=False)
+                dap.request("continue", {"threadId": stopped["threadId"]})
+                require(self.result(session, generation * 2 + 1) == str(41 + generation),
+                        "same attached process executes the actual changed method body")
+                if generation == 1:
+                    self.command(session, 4, "scenario")
+                    stopped, old_frame = self.stack(dap)
+            current = dap.request("dotnet/info")
+            require(current["debuggeeProcessId"] == info["debuggeeProcessId"] and current["sessionId"] == info["sessionId"],
+                    "two updates preserve the actual target PID and attached session")
+            dap.request("dotnet/applyHotReload", first | {"sessionId": "stale", "moduleId": module["id"],
+                                                        "loadGeneration": module["loadGeneration"]}, success=False)
+            dap.request("disconnect", {"terminateDebuggee": False}, success=False)
+            dap.request("terminate")
+            dap.event("terminated")
+            wait_for(lambda: not self.process_alive(info["debuggeeProcessId"]), "Hot Reload target was not reaped")
+            phases = [json.loads(row) for row in (session / "native-report.jsonl").read_text().splitlines()]
+            require(sum(row["Phase"] == "hot-reload-session-exit" for row in phases) == 1 and
+                    not any(row["Phase"] == "cleanup-detach-return" for row in phases),
+                    "updated CoreCLR target terminates once without attempting unsupported EnC detach")
+            require(not (session / "endpoint.json").exists(), "updated target credentials are removed")
+            self.checks.append(provider + "-hot-reload" + ("-lease" if leased else ""))
+        finally:
+            dap.close()
+            (directory / "dap.json").write_text(json.dumps(dap.transcript, indent=2))
+            (directory / "adapter-stderr.log").write_text(dap.stderr)
+
+    def primitive_locals(self, provider):
+        directory = self.output / ("primitive-locals-" + provider)
+        directory.mkdir()
+        dap = self.dap(directory, self.adapter)
+        source = self.local_deltas / "Handler.cs"
+        source.write_bytes((self.local_deltas / "source-0.txt").read_bytes())
+        first = json.loads((self.local_deltas / "request-1.json").read_text())
+        try:
+            options = self.options(directory, provider)
+            options["hotReloadModules"] = [first["mvid"]]
+            mapping = self.local_deltas / "source-map.json"
+            if mapping.exists():
+                options["sourceFileMap"] = json.loads(mapping.read_text())
+            _, info, _ = self.start(dap, options)
+            session = self.session(info)
+            self.command(session, 1, "handlerlocals")
+            require(self.result(session, 1) == "1/tap:1", "actual attached instance handler executes its primitive-local baseline")
+            module = next(item for item in dap.request("dotnet/hotReloadStatus")["status"]["modules"]
+                          if item["mvid"] == first["mvid"])
+            count = 1
+            for generation in (1, 2):
+                path = self.local_deltas / f"request-{generation}.json"
+                if not path.exists():
+                    break
+                self.command(session, generation * 2, "scenario")
+                stopped, frame = self.stack(dap)
+                old_scope = dap.request("scopes", {"frameId": frame["id"]})["scopes"][0]["variablesReference"]
+                delta = json.loads(path.read_text()) | {"sessionId": info["sessionId"], "moduleId": module["id"],
+                    "loadGeneration": module["loadGeneration"]}
+                source.write_bytes((self.local_deltas / f"source-{generation}.txt").read_bytes())
+                refused = dap.request("dotnet/applyHotReload", delta)
+                require(refused["disposition"] == "Rejected" and refused["message"] == "HotReloadLeaseRequiredForLocals",
+                        "admitted primitive locals still require the genuine native-owned module lease")
+                acquire = {key: delta[key] for key in ("version", "sessionId", "moduleId", "loadGeneration", "mvid", "generation")}
+                lease = dap.request("dotnet/acquireHotReloadLease", acquire)["lease"]
+                identity = {"sessionId": info["sessionId"], "leaseId": lease["id"]}
+                require(lease["isHeld"] and lease["hasCompleteStackInformation"] and lease["activeMethodTokens"] == [],
+                        "complete module inactivity is proven before a primitive-local update")
+                dap.request("continue", {"threadId": stopped["threadId"]}, success=False)
+                result = dap.request("dotnet/applyHotReload", delta | {"leaseId": lease["id"]})
+                require(result["disposition"] == "Applied" and result["generation"] == generation and result["updateId"] == delta["updateId"],
+                        "real primitive-local application returns correlated Applied with verified code version")
+                dap.request("scopes", {"frameId": frame["id"]}, success=False)
+                dap.request("variables", {"variablesReference": old_scope}, success=False)
+                line = next(i for i, text in enumerate(source.read_text().splitlines(), 1) if "Count +=" in text)
+                bp = dap.request("setBreakpoints", {"source": {"path": str(source)}, "breakpoints": [{"line": line}]})["breakpoints"][0]
+                require(bp["verified"] and dap.request("dotnet/hotReloadLeaseStatus", identity)["lease"] == lease,
+                        "updated local PDB breakpoint binds while the original acquisition generation stays held")
+                dap.request("dotnet/releaseHotReloadLease", identity)
+                dap.request("dotnet/hotReloadLeaseStatus", identity, success=False)
+                dap.request("continue", {"threadId": stopped["threadId"]})
+                require(self.result(session, generation * 2) == "42", "unmodified external caller completes after local update")
+                self.command(session, generation * 2 + 1, "handlerlocals")
+                event, updated = self.stack(dap)
+                require(updated["line"] == line and updated["source"]["path"] == str(source) and
+                        event["hitBreakpointIds"] == [bp["id"]], "updated instance-handler stack uses its own PDB generation")
+                scopes = dap.request("scopes", {"frameId": updated["id"]})["scopes"]
+                variables = dap.request("variables", {"variablesReference": scopes[0]["variablesReference"]})["variables"]
+                value = next(variable for variable in variables if variable["name"] == "increment")
+                require(value["value"] == str(generation + 1) and
+                        dap.request("evaluate", {"frameId": updated["id"], "expression": "increment"})["result"] == str(generation + 1),
+                        "updated-generation scopes and safe evaluation read the real preserved primitive slot")
+                dap.request("dotnet/acquireHotReloadLease", acquire | {"generation": generation}, success=False)
+                text_line = next(i for i, text in enumerate(source.read_text().splitlines(), 1) if text.strip().startswith("Text ="))
+                text_bp = dap.request("setBreakpoints", {"source": {"path": str(source)},
+                    "breakpoints": [{"line": text_line}]})["breakpoints"][0]
+                dap.request("continue", {"threadId": event["threadId"]})
+                dap.request("variables", {"variablesReference": scopes[0]["variablesReference"]}, success=False)
+                event, text_frame = self.stack(dap)
+                require(text_frame["line"] == text_line and event["hitBreakpointIds"] == [text_bp["id"]],
+                        "another updated IL offset keeps its correct source and local scope")
+                text_scope = dap.request("scopes", {"frameId": text_frame["id"]})["scopes"][0]["variablesReference"]
+                named = {v["name"]: v for v in dap.request("variables", {"variablesReference": text_scope})["variables"]}
+                require(named["increment"]["value"] == str(generation + 1) and
+                        ("prefix" not in named or named["prefix"]["value"] == '"tap:"'),
+                        "primitive and string slot values remain truthful after executing within the updated scope")
+                dap.request("setBreakpoints", {"source": {"path": str(source)}, "breakpoints": []})
+                dap.request("continue", {"threadId": event["threadId"]})
+                dap.request("variables", {"variablesReference": text_scope}, success=False)
+                count += generation + 1
+                require(self.result(session, generation * 2 + 1) == f"{count}/tap:{count}",
+                        "same attached handler retains instance state and executes changed primitive-local IL")
+            require(dap.request("dotnet/info")["debuggeeProcessId"] == info["debuggeeProcessId"],
+                    "primitive-local updates preserve the actual target process")
+            dap.request("terminate")
+            dap.event("terminated")
+            wait_for(lambda: not self.process_alive(info["debuggeeProcessId"]), "Primitive-local target was not reaped")
+            require(not (session / "endpoint.json").exists(), "primitive-local target credentials are removed")
+            self.checks.append(provider + "-primitive-locals")
+        finally:
+            dap.close()
+            (directory / "dap.json").write_text(json.dumps(dap.transcript, indent=2))
+            (directory / "adapter-stderr.log").write_text(dap.stderr)
+
+    def lease_disconnect(self, provider):
+        directory = self.output / ("held-lease-disconnect-" + provider)
+        directory.mkdir()
+        dap = self.dap(directory, self.fault_adapter)
+        first = json.loads((self.deltas / "request-1.json").read_text())
+        try:
+            options = self.options(directory, provider)
+            options["hotReloadModules"] = [first["mvid"]]
+            _, info, _ = self.start(dap, options)
+            session = self.session(info)
+            self.command(session, 1, "hotreload")
+            require(self.result(session, 1) == "41", "held-lease loss test executes the real baseline first")
+            self.command(session, 2, "scenario")
+            self.stack(dap)
+            status = dap.request("dotnet/hotReloadStatus")
+            module = next(m for m in status["status"]["modules"] if m["mvid"] == first["mvid"])
+            lease_request = {"version": 1, "sessionId": info["sessionId"], "moduleId": module["id"],
+                             "loadGeneration": module["loadGeneration"], "mvid": module["mvid"], "generation": 0}
+            dap.request("dotnet/acquireHotReloadLease", lease_request)
+            dap.request("terminate" if provider == "directLoopback" else "dotnet/testCloseTunnel")
+            dap.event("terminated")
+            wait_for(lambda: not self.process_alive(info["debuggeeProcessId"]), "Lost-lease target was not reaped")
+            phases = [json.loads(row) for row in (session / "native-report.jsonl").read_text().splitlines()]
+            require(any(row["Phase"] == "hot-reload-held-lease-exiting" for row in phases) and
+                    not any(row["Phase"] == "cleanup-detach-return" for row in phases),
+                    "lost held lease terminates the real target without detaching or resuming")
+            require(not (session / "endpoint.json").exists(), "lost-lease target credentials are removed")
+            self.checks.append(provider + "-held-lease-disconnect")
+        finally:
+            dap.close()
+            (directory / "dap.json").write_text(json.dumps(dap.transcript, indent=2))
+            (directory / "adapter-stderr.log").write_text(dap.stderr)
 
     def complete(self, provider):
         directory = self.output / ("direct" if provider == "directLoopback" else "proxy")
@@ -535,7 +779,9 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "build/native-host" / uuid.uuid4().hex)
     parser.add_argument("--runtime-directory", type=Path)
     parser.add_argument("--cleanup", action="store_true", help="Recover only this run's journaled processes/listeners/credentials")
-    parser.add_argument("--case", choices=["all", "natural-completion", "application", "environment"], default="all")
+    parser.add_argument("--case", choices=["all", "natural-completion", "application", "environment", "hot-reload", "primitive-locals"], default="all")
+    parser.add_argument("--primitive-local-deltas", type=Path,
+                        help="Explicit owned precompiled primitive-handler fixture in the compiler-contract output format")
     args = parser.parse_args()
     if args.cleanup and not args.output.exists():
         return 0
@@ -552,6 +798,14 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     try:
         proof.build()
+        if args.case in ("all", "hot-reload"):
+            for provider in ("directLoopback", "localTcpProxy"):
+                proof.hot_reload(provider)
+                proof.hot_reload(provider, leased=True)
+                proof.lease_disconnect(provider)
+        if args.case in ("all", "hot-reload", "primitive-locals"):
+            for provider in ("directLoopback", "localTcpProxy"):
+                proof.primitive_locals(provider)
         if args.case in ("all", "environment"):
             for provider in ("directLoopback", "localTcpProxy"):
                 proof.environment(provider)

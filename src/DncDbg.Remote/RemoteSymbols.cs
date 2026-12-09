@@ -12,7 +12,9 @@ public sealed class RemoteSymbols
 {
     private static readonly Guid Sha256 = new("8829d00f-11b8-4213-878b-770e8597ac16");
     private static readonly Guid Sha1 = new("ff1816ec-aa5e-4d10-87f7-6f4963833460");
-    public RemoteModuleSymbols[] Modules { get; }
+    private readonly Func<string, string> mapSource;
+    private readonly Dictionary<(string Mvid, int Token, int Version), RemoteMethodSymbols> history = [];
+    public RemoteModuleSymbols[] Modules { get; private set; }
     public RemoteSymbols(string assetsPath, IReadOnlyDictionary<string, string>? sourceFileMap = null)
     {
         if (sourceFileMap?.Count > 64) throw new ArgumentException("Remote source maps are limited to 64 prefixes.");
@@ -25,6 +27,7 @@ public sealed class RemoteSymbols
                 throw new ArgumentException("Source maps require absolute build prefixes and local source directories.");
             return (Prefix: prefix, Local: Path.GetFullPath(pair.Value));
         }).OrderByDescending(pair => pair.Prefix.Length).ToArray();
+        mapSource = Map;
         Modules = Directory.EnumerateFiles(assetsPath, "*.dll").Order(StringComparer.Ordinal)
             .Where(path => File.Exists(Path.ChangeExtension(path, ".pdb"))).Take(257).Select(Read)
             .Select(module => module with { Methods = module.Methods.Select(method => method with
@@ -72,9 +75,38 @@ public sealed class RemoteSymbols
             if (Convert.ToHexString(hash) != point.Checksum)
                 throw new InvalidDataException($"The source checksum does not match the target portable PDB: {full}");
             locations.Add(new(module.Mvid, method.Token, point.Offset, method.Name,
-                method.Variables.Where(v => point.Offset >= v.StartOffset && point.Offset < v.EndOffset).ToArray()));
+                method.Variables.Where(v => point.Offset >= v.StartOffset && point.Offset < v.EndOffset).ToArray(), method.Version));
         }
+
         return new(full, lines, Locations: locations.ToArray());
+    }
+
+    internal string MapSource(string source) => mapSource(source);
+    internal void Commit(string mvid, RemoteMethodSymbols[] methods)
+    {
+        foreach (RemoteMethodSymbols old in Modules.Single(m => m.Mvid == mvid).Methods.Where(m => methods.Any(n => n.Token == m.Token)))
+            history.Add((mvid, old.Token, old.Version), old);
+        Modules = Modules.Select(module => module.Mvid != mvid ? module : module with
+        {
+            Methods = module.Methods.Select(old => methods.SingleOrDefault(method => method.Token == old.Token) ?? old).ToArray(),
+        }).ToArray();
+    }
+
+    public bool IsSourceCurrent(RemoteFrame frame)
+    {
+        RemoteMethodSymbols? method = Modules.FirstOrDefault(m => m.Mvid == frame.Mvid)?.Methods
+            .FirstOrDefault(m => m.Token == frame.MethodToken && m.Version == frame.CodeVersion);
+        if (method == null && frame.Mvid != null) history.TryGetValue((frame.Mvid, frame.MethodToken, frame.CodeVersion), out method);
+        RemoteSequencePoint? point = method?.Points.FirstOrDefault(p => p.Source == frame.Source && p.Line == frame.Line);
+        if (point == null || !File.Exists(point.Source) || new FileInfo(point.Source).Length > 16 * 1024 * 1024) return false;
+        byte[] source = File.ReadAllBytes(point.Source);
+        byte[] checksum = point.Algorithm switch
+        {
+            "SHA256" => SHA256.HashData(source),
+            "SHA1" => SHA1.HashData(source),
+            _ => throw new InvalidDataException("Unsupported portable-PDB source checksum."),
+        };
+        return Convert.ToHexString(checksum) == point.Checksum;
     }
 
     public IEnumerable<RemoteConfiguration> ConfigurationChunks()

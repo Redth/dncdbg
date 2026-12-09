@@ -70,6 +70,12 @@ if (args is [DncDbg.Engine.Launch.ConsoleCodePage.HelperOption, var consoleOwner
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 CancellationToken token = deadline.Token;
 int passed = 0;
+if (args is ["--hot-reload-contracts", var hotReloadOutput])
+{
+    HotReloadChecks.Run(Path.GetFullPath(hotReloadOutput), Check);
+    Console.WriteLine($"Passed {passed} compiler-delta/symbol assertions; runtime application is a separate gate.");
+    return;
+}
 if (args is ["--detach-io", var ioFixture, var ioSource, var ioOutput])
 {
     await DetachIoProof.RunAsync(Path.GetFullPath(ioFixture), Path.GetFullPath(ioSource), Path.GetFullPath(ioOutput), Check, token);

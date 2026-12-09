@@ -1,5 +1,5 @@
 {
-  "modelVersion": 5,
+  "modelVersion": 7,
   "operations": [
     ["Hello", 1, "RemoteHello", "RemoteCapabilities"],
     ["SetBreakpoints", 2, "RemoteBreakpoints", "RemoteBreakpoint[]"],
@@ -19,7 +19,13 @@
     ["Step", 16, "RemoteStep", "RemoteEmpty"],
     ["Pause", 17, "RemoteEmpty", "RemoteEmpty"],
     ["Exceptions", 18, "RemoteExceptions", "RemoteEmpty"],
-    ["ExceptionInfo", 19, "RemoteId", "RemoteException"]
+    ["ExceptionInfo", 19, "RemoteId", "RemoteException"],
+    ["EnableHotReload", 20, "RemoteHotReloadConfiguration", "RemoteEmpty"],
+    ["HotReloadStatus", 21, "RemoteEmpty", "RemoteHotReloadStatus"],
+    ["ApplyHotReload", 22, "RemoteHotReloadDelta", "RemoteHotReloadResult"],
+    ["AcquireHotReloadLease", 23, "RemoteHotReloadLeaseRequest", "RemoteHotReloadLease"],
+    ["HotReloadLeaseStatus", 24, "RemoteId", "RemoteHotReloadLease"],
+    ["ReleaseHotReloadLease", 25, "RemoteId", "RemoteEmpty"]
   ],
   "records": {
     "RemoteHello": ["string Token"],
@@ -30,13 +36,13 @@
     ],
     "RemoteEndpoint": ["int Port", "string Token", "string? SessionId = null", "int ProcessId = 0"],
     "RemoteBreakpoints": ["string Source", "int[] Lines", "RemoteManagedLocation? Location = null", "RemoteManagedLocation[]? Locations = null"],
-    "RemoteManagedLocation": ["string Mvid", "int MethodToken", "int IlOffset", "string Method", "RemoteManagedVariable[] Variables"],
+    "RemoteManagedLocation": ["string Mvid", "int MethodToken", "int IlOffset", "string Method", "RemoteManagedVariable[] Variables", "int Version = 1"],
     "RemoteManagedVariable": ["string Name", "int Index", "bool Parameter", "int StartOffset = 0", "int EndOffset = 2147483647"],
     "RemoteBreakpoint": ["int Line", "bool Verified", "string? Message = null", "string? Source = null"],
     "RemoteStop": ["long Id", "string Reason", "int ThreadId", "RemoteBreakpoint[]? HitBreakpoints = null"],
     "RemoteStackRequest": ["long Id", "int Start = 0", "int Count = 0"],
     "RemoteStackPage": ["RemoteFrame[] Frames", "int TotalFrames", "bool Complete"],
-    "RemoteFrame": ["long Handle", "string Name", "string? Source", "int Line", "long StopId = 0", "string? Mvid = null", "int MethodToken = 0", "int IlOffset = 0"],
+    "RemoteFrame": ["long Handle", "string Name", "string? Source", "int Line", "long StopId = 0", "string? Mvid = null", "int MethodToken = 0", "int IlOffset = 0", "int CodeVersion = 1"],
     "RemoteEvaluation": ["long Frame", "string Expression"],
     "RemoteValue": ["string Value", "string Type", "long Handle = 0", "string? Name = null", "int? IndexedVariables = null", "int? NamedVariables = null", "string? EvaluateName = null"],
     "RemoteHandles": ["long[] Handles"],
@@ -44,7 +50,7 @@
     "RemoteEmpty": [],
     "RemoteConfiguration": ["RemoteModuleSymbols[] Modules", "bool Append = false"],
     "RemoteModuleSymbols": ["string Mvid", "string Name", "RemoteMethodSymbols[] Methods", "RemoteTypeSymbols[] Types"],
-    "RemoteMethodSymbols": ["int Token", "string Name", "RemoteSequencePoint[] Points", "RemoteManagedVariable[] Variables"],
+    "RemoteMethodSymbols": ["int Token", "string Name", "RemoteSequencePoint[] Points", "RemoteManagedVariable[] Variables", "int Version = 1"],
     "RemoteSequencePoint": ["int Offset", "string Source", "int Line", "string Checksum", "string Algorithm"],
     "RemoteTypeSymbols": ["int Token", "string Name", "RemoteFieldSymbols[] Fields"],
     "RemoteFieldSymbols": ["int Token", "string Name"],
@@ -56,6 +62,13 @@
     "RemoteStep": ["long Stop", "int ThreadId", "string Kind"],
     "RemoteExceptionRule": ["string Filter", "string? Type = null"],
     "RemoteExceptions": ["RemoteExceptionRule[] Rules"],
-    "RemoteException": ["string Type", "string Description", "string BreakMode"]
+    "RemoteException": ["string Type", "string Description", "string BreakMode"],
+    "RemoteHotReloadConfiguration": ["int Version", "string[] Mvids"],
+    "RemoteHotReloadStatus": ["int Version", "string State", "RemoteHotReloadModule[] Modules"],
+    "RemoteHotReloadModule": ["string Id", "string Mvid", "long LoadGeneration", "int Generation", "int JitFlags", "bool Enabled", "string? Blocker = null"],
+    "RemoteHotReloadDelta": ["int Version", "long Stop", "string ModuleId", "long LoadGeneration", "string Mvid", "int Generation", "string UpdateId", "string Metadata", "string Il", "RemoteMethodSymbols[] Methods", "long LeaseId = 0"],
+    "RemoteHotReloadLeaseRequest": ["int Version", "long Stop", "string ModuleId", "long LoadGeneration", "string Mvid", "int Generation"],
+    "RemoteHotReloadLease": ["long Id", "long Stop", "string ModuleId", "long LoadGeneration", "string Mvid", "int Generation", "bool IsHeld", "bool HasCompleteStackInformation", "int[] ActiveMethodTokens"],
+    "RemoteHotReloadResult": ["string UpdateId", "string Disposition", "int Generation", "string? Message = null"]
   }
 }

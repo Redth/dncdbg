@@ -112,6 +112,11 @@ internal sealed class DebugAdapter : IDisposable
                     break;
 
                 case "disconnect":
+                    if (_remote?.RequiresTermination == true && message.GetArguments<DisconnectArguments>()?.TerminateDebuggee == false)
+                    {
+                        _connection.SendErrorResponse(message, "CoreCLR cannot detach after Hot Reload; terminate the owned target instead.");
+                        break;
+                    }
                     // whatever is running must not delay the end of the session
                     StopWorker();
                     Handle(message);

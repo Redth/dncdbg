@@ -137,6 +137,14 @@ Runtime capabilities explicitly exclude func-eval and other unsupported
 operations. See the [remote target guide](docs/remote-devices.md) for configuration,
 limitations, hardware qualification and required gates.
 DevFlow UI automation is a separate proof.
+The optional [debugger-driven Hot Reload boundary](docs/hot-reload.md) supports
+bounded, explicitly selected method-body updates with portable-PDB generations.
+Exact CoreCLR native-host/Android profiles also negotiate native-owned held
+update leases; acquisition must prove the entire module inactive. This is not a
+compiler/watch service or general active-statement remapper.
+An incremental primitive-local profile admits only proven unchanged named
+slots/scopes under a real module-wide lease; complex local remapping and Android
+primitive-local execution remain unqualified.
 
 ## Usage
 

@@ -12,6 +12,8 @@ public static class ApplicationProfiles
 {
     public static readonly string[] Features = ["sourceBreakpoints", "threads", "modules", "scopes", "variables",
         "safeEvaluate", "pause", "stepIn", "next", "stepOut", "exceptions"];
+    public static string[] FeaturesForRid(string rid) => rid.StartsWith("android-", StringComparison.Ordinal)
+        ? [.. Features, "hotReload-v1", "hotReload-lease-v1"] : Features;
 
     public static TargetProfile ForRid(string rid, string agentManifest) => ForRid(rid, agentManifest, null);
 
@@ -29,7 +31,7 @@ public static class ApplicationProfiles
         TargetAgentIdentity agent = JsonSerializer.Deserialize(File.ReadAllText(agentManifest),
             TargetJson.Default.TargetAgentIdentity) ?? throw new InvalidDataException("Application agent integrity manifest is missing.");
         var profile = new TargetProfile(1, platform == "Android" ? "android" : "ios",
-            architecture.ToLowerInvariant(), identity, agent, Features);
+            architecture.ToLowerInvariant(), identity, agent, FeaturesForRid(rid));
         TargetManifestPolicy.ValidateProfile(profile);
         return profile;
     }

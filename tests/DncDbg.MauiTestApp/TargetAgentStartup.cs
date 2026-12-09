@@ -98,11 +98,11 @@ internal static class TargetAgentStartup
             if (session.Length != 32 || !session.All(Uri.IsHexDigit))
                 throw new InvalidDataException("Start the application through a generation-owned remote provider.");
             var profile = new TargetProfile(1, apple ? "ios" : "android",
-                RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), identity, agent, ApplicationProfiles.Features);
+                RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), identity, agent, ApplicationProfiles.FeaturesForRid(rid));
             TargetManifestPolicy.ValidateProfile(profile);
             var capabilities = new RemoteCapabilities(RuntimeInformation.FrameworkDescription, profile.Os, true, null,
                 PrivateBootstrapPolicy.Bootstrap, identity, "Qualified CoreCLR target agent", RemoteContract.ModelVersion, "coreclr",
-                ApplicationProfiles.Features);
+                ApplicationProfiles.FeaturesForRid(rid));
             File.WriteAllText(PathFor("dncdbg-preflight.json"),
                 JsonSerializer.Serialize(capabilities, RemoteJson.Default.RemoteCapabilities));
             string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));

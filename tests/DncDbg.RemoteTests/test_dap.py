@@ -41,13 +41,14 @@ IDENTITIES = {
 
 FEATURES = ["sourceBreakpoints", "threads", "modules", "scopes", "variables", "safeEvaluate",
             "pause", "stepIn", "next", "stepOut", "exceptions"]
+HOT_RELOAD_FEATURES = ["hotReload-v1", "hotReload-lease-v1"]
 AGENT_IMAGE = b"fixture native agent:" + b"b" * 64
 LINKED_IMAGE = b"fixture final linked executable:" + AGENT_IMAGE
 
 
 def fake_agent(rid):
     apple = rid.startswith("ios")
-    return {"Name": "dncdbg-target", "Rid": rid, "ProtocolVersion": 1, "ModelVersion": 5,
+    return {"Name": "dncdbg-target", "Rid": rid, "ProtocolVersion": 1, "ModelVersion": 7,
             "BuildId": "b" * 64, "Sha256": hashlib.sha256(LINKED_IMAGE if apple else AGENT_IMAGE).hexdigest().upper(),
             "ImageKind": "linked-executable" if apple else "native-library"}
 
@@ -68,7 +69,8 @@ def fake_profile(platform):
                  "RuntimeVersion": "11.0.0" if platform == "AndroidGa" else "11.0.0-rc.1.26425.128"}
     rid = "android-x64" if platform == "AndroidX64" else "android-arm64" if platform in ("Android", "AndroidGa") else "iossimulator-arm64"
     return {"SchemaVersion": 1, "Os": "ios" if platform == "iOS" else "android",
-            "Architecture": identity["Architecture"].lower(), "Runtime": identity, "Agent": fake_agent(rid), "Capabilities": FEATURES}
+            "Architecture": identity["Architecture"].lower(), "Runtime": identity, "Agent": fake_agent(rid),
+            "Capabilities": FEATURES + (HOT_RELOAD_FEATURES if platform != "iOS" else [])}
 
 
 def remote_launch(options):
@@ -175,7 +177,7 @@ def tool():
 
 
 class Remote:
-    def __init__(self, state, platform, model_version=5, start_error=None):
+    def __init__(self, state, platform, model_version=7, start_error=None):
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen()
@@ -222,6 +224,7 @@ class Remote:
                         self.release_operation.wait(timeout=10)
                     error, result = None, {}
                     if op == 1:
+                        assert body["Token"] == self.endpoint["Token"]
                         identity = IDENTITIES[self.platform]
                         result = {
                             "Runtime": "explicit test fake", "Platform": self.platform,
@@ -231,9 +234,7 @@ class Remote:
                                 ["Platform", "RuntimeBuildId", "RuntimeHash", "DbiBuildId", "DbiHash", "DacBuildId", "DacHash"],
                                 identity)) | {"Architecture": "X64" if self.platform == "AndroidX64" else "Arm64",
                                               "RuntimeVersion": "11.0.0" if self.platform == "AndroidGa" else "11.0.0-rc.1.26425.128"},
-                            "Features": [
-                                "sourceBreakpoints", "threads", "modules", "scopes", "variables",
-                                "safeEvaluate", "pause", "stepIn", "next", "stepOut", "exceptions"],
+                            "Features": fake_profile(self.platform)["Capabilities"],
                         }
                     elif op == 2:
                         result = [{"Line": line, "Verified": False, "Source": body["Source"]} for line in body["Lines"]]
@@ -284,6 +285,8 @@ class Remote:
                         generation += 10
                         pending = [{"Kind": "stopped", "Generation": generation, "Stop": {
                             "Id": generation, "Reason": "step" if op == 16 else "pause", "ThreadId": 7}}]
+                    elif op == 21:
+                        result = {"Version": 1, "State": "Disabled", "Modules": []}
                     response = {**request, "Body": result, "Error": error}
                     payload = json.dumps(response).encode()
                     connection.sendall(struct.pack("<II", 0x31434e44, len(payload)) + payload)
@@ -576,6 +579,28 @@ class MobileDapTests(unittest.TestCase):
         self.dap.request("disconnect", {"terminateDebuggee": True})
         self.dap.event("terminated")
 
+    def test_android_ga_exposes_authenticated_hot_reload_on_the_owned_route(self):
+        self.remote = Remote(self.state, "AndroidGa")
+        arguments = self.arguments(self.options("android"))
+        arguments["remote"]["target"]["android"].pop("runtimeVersion")
+        launch = self.dap.send("launch", arguments)
+        self.dap.request("configurationDone")
+        self.dap.response(launch)
+        self.dap.event("stopped")
+        info = self.dap.request("dotnet/info")
+        self.assertEqual(info["framingVersion"], 1)
+        self.assertEqual(info["remote"]["modelVersion"], 7)
+        self.assertEqual(info["remote"]["supportedBuild"]["runtimeVersion"], "11.0.0")
+        self.assertTrue(set(HOT_RELOAD_FEATURES).issubset(info["remote"]["features"]))
+        status = self.dap.request("dotnet/hotReloadStatus")
+        self.assertEqual(status["sessionId"], info["sessionId"])
+        self.assertEqual(status["status"]["state"], "Disabled")
+        self.assertEqual(status["status"]["modules"], [])
+        self.dap.request("dotnet/acquireHotReloadLease", success=False)
+        self.assertNotIn(23, self.remote.operations)
+        self.dap.request("disconnect", {"terminateDebuggee": True})
+        self.dap.event("terminated")
+
     def test_android_unqualified_runtime_is_rejected_before_device_access(self):
         arguments = self.arguments(self.options("android") | {"runtimeVersion": "11.0.1"})
         launch = self.dap.send("launch", arguments)
@@ -623,6 +648,9 @@ class MobileDapTests(unittest.TestCase):
 
     def test_ios_host_networking_detach(self):
         self.launch("iosSimulator")
+        info = self.dap.request("dotnet/info")
+        self.assertTrue(set(HOT_RELOAD_FEATURES).isdisjoint(info["remote"]["features"]))
+        self.dap.request("dotnet/hotReloadStatus", success=False)
         self.dap.request("disconnect", {"terminateDebuggee": False})
         self.dap.event("terminated")
         self.dap.close()

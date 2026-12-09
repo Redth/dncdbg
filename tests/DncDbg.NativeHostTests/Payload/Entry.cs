@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Globalization;
 using System.Resources;
 using System.Text.Json;
+using System.Reflection;
 
 namespace NativeHostPayload;
 
@@ -36,9 +37,12 @@ public static class Entry
                     "environment" => Environment.GetEnvironmentVariable("VENDOR_DEVICE_CONFIG") ?? "<missing>",
                     "scenario" => ManagedScenario(1).ToString(),
                     "throw" => ThrowScenario(),
+                    "hotreload" => HotReloadValue().ToString(),
+                    "handlerlocals" => HotReloadHandler(),
                     _ => throw new InvalidOperationException("Unknown test command")
                 };
             }
+
             catch (InvalidOperationException)
             {
                 result = "handled";
@@ -48,6 +52,31 @@ public static class Entry
             File.Move(staging, Path.Combine(directory, $"result-{sequence}"));
         }
         return 2;
+    }
+
+    private static Func<int>? hotReloadValue;
+    private static object? hotReloadPage;
+    private static string HotReloadHandler()
+    {
+        if (hotReloadPage == null)
+        {
+            Assembly assembly = Assembly.LoadFrom(Path.Combine(Path.GetDirectoryName(typeof(Entry).Assembly.Location)!, "HandlerValue.dll"));
+            Type type = assembly.GetType("HandlerProbe") ?? assembly.GetType("SdkGeneratedUpdateApp.CounterPage")
+                ?? throw new InvalidOperationException("The selected handler fixture type is missing.");
+            hotReloadPage = Activator.CreateInstance(type)!;
+        }
+        Type pageType = hotReloadPage.GetType();
+        pageType.GetMethod("OnCounterClicked")!.Invoke(hotReloadPage, [hotReloadPage, EventArgs.Empty]);
+        object Read(string name) => pageType.GetField(name)?.GetValue(hotReloadPage) ??
+            pageType.GetProperty(name)?.GetValue(hotReloadPage) ?? throw new InvalidOperationException("Missing handler state: " + name);
+        return Read("Count") + "/" + Read("Text");
+    }
+
+    private static int HotReloadValue()
+    {
+        hotReloadValue ??= Assembly.LoadFrom(Path.Combine(Path.GetDirectoryName(typeof(Entry).Assembly.Location)!, "HotReloadValue.dll"))
+            .GetType("ValueProbe")!.GetMethod("Value")!.CreateDelegate<Func<int>>();
+        return hotReloadValue();
     }
 
     private static string VerifyClosure()

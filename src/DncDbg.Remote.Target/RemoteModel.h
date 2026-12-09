@@ -66,8 +66,16 @@ Json MethodSymbols(Frame* frame) {
     Require(function.value->GetModule(&module.value));
     Require(function.value->GetToken(&token));
     Json symbols = Symbols(module.value);
+    uint32_t version = 1;
+    if (!symbols.is_null() && std::any_of(symbols.at("Methods").begin(), symbols.at("Methods").end(),
+        [](const auto& method) { return method.value("Version", 1) > 1; })) {
+        Ref<Code> code;
+        Require(frame->GetCode(&code.value));
+        Require(code.value->GetVersionNumber(&version));
+    }
     if (!symbols.is_null())
-        for (auto& method : symbols.at("Methods")) if (method.at("Token") == token) return method;
+        for (auto& method : symbols.at("Methods"))
+            if (method.at("Token") == token && method.value("Version", 1) == static_cast<int>(version)) return method;
     return nullptr;
 }
 Json VisibleVariables(ILFrame* frame) {
@@ -171,6 +179,7 @@ void ModelBind(Unknown* module) {
     if (loaded == modelModules.end()) return;
     int64_t generation = loaded->second.description.at("Generation");
     for (auto& request : modelBreakpoints) {
+        if (request.location.value("Invalidated", false)) continue;
         if (request.location.at("Mvid") != loaded->second.description.at("Mvid") ||
             std::any_of(modelBindings.begin(), modelBindings.end(), [&](const auto& binding) {
                 return binding.request == request.id && binding.module == identity.value && binding.generation == generation;
@@ -183,6 +192,11 @@ void ModelBind(Unknown* module) {
         Ref<> breakpointIdentity;
         Require(loaded->second.value->GetFunctionFromToken(request.location.at("MethodToken").get<uint32_t>(), &function.value));
         Require(function.value->GetILCode(&code.value));
+        if (request.location.value("Version", 1) > 1) {
+            uint32_t version = 0;
+            Require(code.value->GetVersionNumber(&version));
+            if (version != request.location.at("Version").get<uint32_t>()) throw std::runtime_error("SymbolVersionMismatch");
+        }
         Require(code.value->CreateBreakpoint(request.location.at("IlOffset").get<uint32_t>(), &breakpoint.value));
         Require(breakpoint.value->QueryInterface(UnknownId, reinterpret_cast<void**>(&breakpointIdentity.value)));
         Require(breakpoint.value->Activate(1));
@@ -218,10 +232,16 @@ Json ModelSetBreakpoints(const Json& request) {
             throw std::runtime_error("InvalidState");
         bool matches = false;
         for (auto& module : catalog) if (module.at("Mvid") == item.at("Mvid"))
-            for (auto& method : module.at("Methods")) if (method.at("Token") == item.at("MethodToken"))
+        {
+            for (auto& method : module.at("Methods"))
+                if (method.at("Token") == item.at("MethodToken") && method.value("Version", 1) > item.value("Version", 1))
+                    throw std::runtime_error("SymbolVersionMismatch");
+            for (auto& method : module.at("Methods"))
+                if (method.at("Token") == item.at("MethodToken") && method.value("Version", 1) == item.value("Version", 1))
                 for (auto& point : method.at("Points"))
                     if (point.at("Offset") == item.at("IlOffset") && point.at("Source") == source && point.at("Line") == lines[i])
                         matches = true;
+        }
         if (!matches) throw std::runtime_error("SymbolIdentityMismatch");
     }
     size_t other = std::count_if(modelBreakpoints.begin(), modelBreakpoints.end(),
@@ -264,7 +284,8 @@ Json ModelStackFrame(Frame* frame, uint32_t token, uint32_t offset, int64_t hand
                 (point.is_null() || candidate.at("Offset").get<uint32_t>() > point.at("Offset").get<uint32_t>())) point = candidate;
     return {{"Handle", handle}, {"Name", method.is_null() ? Json("method " + std::to_string(token)) : method.at("Name")},
         {"Source", point.is_null() ? Json(nullptr) : point.at("Source")}, {"Line", point.is_null() ? Json(0) : point.at("Line")},
-        {"StopId", stopId}, {"Mvid", mvid}, {"MethodToken", token}, {"IlOffset", offset}};
+        {"StopId", stopId}, {"Mvid", mvid}, {"MethodToken", token}, {"IlOffset", offset},
+        {"CodeVersion", method.is_null() ? 0 : method.value("Version", 1)}};
 }
 Json ModelFullStack(const Json& request) {
     int start = request.value("Start", 0), count = request.value("Count", 0);

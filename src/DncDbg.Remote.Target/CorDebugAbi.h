@@ -11,6 +11,8 @@ static_assert(sizeof(Guid) == 16);
 constexpr Guid UnknownId{0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 constexpr Guid CallbackId{0x3d6f5f60, 0x7538, 0x11d3, {0x8d, 0x5b, 0, 0x10, 0x4b, 0x35, 0xe7, 0xef}};
 constexpr Guid Callback2Id{0x250e5eea, 0xdb5c, 0x4c76, {0xb6, 0xf3, 0x8c, 0x46, 0xf1, 0x2e, 0x32, 3}};
+constexpr Guid Module2Id{0x7fcc5fb5, 0x49c0, 0x41de, {0x99, 0x38, 0x3b, 0x88, 0xb5, 0xb9, 0xad, 0xd7}};
+constexpr Guid InternalFrameId{0xb92cc7f7, 0x9d2d, 0x45c4, {0xbc, 0x2b, 0x62, 0x1f, 0xcc, 0x9d, 0xfb, 0xf4}};
 struct Unknown {
     virtual HResult QueryInterface(const Guid&, void**) = 0;
     virtual uint32_t AddRef() = 0;
@@ -73,12 +75,20 @@ struct Module : Unknown {
     virtual HResult GetEditAndContinueSnapshot(Unknown**) = 0;
     virtual HResult GetMetaDataInterface(const Guid&, Unknown**) = 0;
 };
+struct Module2 : Unknown {
+    virtual HResult SetJMCStatus(Bool, uint32_t, uint32_t*) = 0;
+    virtual HResult ApplyChanges(uint32_t, const uint8_t*, uint32_t, const uint8_t*) = 0;
+    virtual HResult SetJITCompilerFlags(uint32_t) = 0;
+    virtual HResult GetJITCompilerFlags(uint32_t*) = 0;
+};
 struct Code : Unknown {
     virtual HResult IsIL(Bool*) = 0;
     virtual HResult GetFunction(Function**) = 0;
     virtual HResult GetAddress(uint64_t*) = 0;
     virtual HResult GetSize(uint32_t*) = 0;
     virtual HResult CreateBreakpoint(uint32_t, Breakpoint**) = 0;
+    virtual HResult GetCode(uint32_t, uint32_t, uint32_t, uint8_t*, uint32_t*) = 0;
+    virtual HResult GetVersionNumber(uint32_t*) = 0;
 };
 struct Frame : Unknown {
     virtual HResult GetChain(Unknown**) = 0;
@@ -97,6 +107,9 @@ struct ILFrame : Frame {
     virtual HResult GetLocalVariable(uint32_t, Value**) = 0;
     virtual HResult EnumerateArguments(Unknown**) = 0;
     virtual HResult GetArgument(uint32_t, Value**) = 0;
+};
+struct InternalFrame : Frame {
+    virtual HResult GetFrameType(uint32_t*) = 0;
 };
 struct Enum : Unknown {
     virtual HResult Skip(uint32_t) = 0;
@@ -138,6 +151,9 @@ struct Thread : Unknown {
     virtual HResult EnumerateChains(Unknown**) = 0;
     virtual HResult GetActiveChain(Unknown**) = 0;
     virtual HResult GetActiveFrame(Frame**) = 0;
+};
+struct ThreadEnum : Enum {
+    virtual HResult Next(uint32_t, Thread**, uint32_t*) = 0;
 };
 struct Value : Unknown {
     virtual HResult GetType(uint32_t*) = 0;

@@ -19,6 +19,9 @@ public partial class MainPage : ContentPage
 			token.ThrowIfCancellationRequested();
 			if (command == "reset") OnResetClicked(null, EventArgs.Empty);
 			else if (command == "run") OnCounterClicked(null, EventArgs.Empty);
+#if DNCDBG_HOT_RELOAD_FIXTURE
+			else if (command == "snapshot") ResultStatus.Text = $"Hot Reload: {HotReloadValue()}; attached: {System.Diagnostics.Debugger.IsAttached}";
+#endif
 			return new DncDbg.Testing.FixtureState(count, CounterStatus.Text, ResultStatus.Text);
 		}));
 #else
@@ -28,6 +31,17 @@ public partial class MainPage : ContentPage
 		WatchdogScenario.IsVisible = true;
 #endif
 	}
+
+#if DNCDBG_HOT_RELOAD_FIXTURE
+	private static Func<int>? hotReloadValue;
+	private static int HotReloadValue()
+	{
+		using Stream resource = typeof(MainPage).Assembly.GetManifestResourceStream("DncDbg.HotReloadValue.dll")!;
+		hotReloadValue ??= AssemblyLoadContext.Default.LoadFromStream(resource)
+			.GetType("ValueProbe")!.GetMethod("Value")!.CreateDelegate<Func<int>>();
+		return hotReloadValue();
+	}
+#endif
 
 	private void OnCounterClicked(object? sender, EventArgs e)
 	{

@@ -41,6 +41,14 @@ internal static class PrivateBootstrapChecks
         PrivateBootstrapIdentity androidX64 = PrivateBootstrapPolicy.SupportedBuilds.Single(x =>
             x.Platform == "Android" && x.Architecture == "X64");
         check(PrivateBootstrapPolicy.Validate(androidX64, exports) == null, "exact Android x64 mobile private tuple accepted");
+        foreach (string rid in new[] { "android-arm64", "android-x64" })
+            check(ApplicationProfiles.FeaturesForRid(rid).Contains("hotReload-v1") &&
+                ApplicationProfiles.FeaturesForRid(rid).Contains("hotReload-lease-v1"),
+                "Android declares the shared guarded update/lease protocol; runtime eligibility still requires acquisition: " + rid);
+        foreach (string rid in new[] { "ios-arm64", "iossimulator-arm64" })
+            check(!ApplicationProfiles.FeaturesForRid(rid).Contains("hotReload-v1") &&
+                !ApplicationProfiles.FeaturesForRid(rid).Contains("hotReload-lease-v1"),
+                "Apple profiles do not infer Hot Reload or lease support from Android: " + rid);
         Reject(androidX64 with { Platform = "LinuxNativeHost" }, exports, "Android x64 DBI substituted for desktop Linux");
         Reject(androidX64 with { DbiHash = supported.DbiHash }, exports, "iOS DBI substituted for Android x64");
         Reject(androidX64 with { Architecture = "Arm64" }, exports, "Android x64 identity substituted for local arm64");

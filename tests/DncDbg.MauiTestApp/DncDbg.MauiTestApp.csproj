@@ -65,6 +65,14 @@
 	<ItemGroup Condition="'$(Configuration)' == 'Debug'">
 		<PackageReference Include="Microsoft.Maui.DevFlow.Agent" Version="0.1.0-preview.12.26421.1" />
 	</ItemGroup>
+	<PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(DncDbgHotReloadAssets)' != ''">
+		<DefineConstants>$(DefineConstants);DNCDBG_HOT_RELOAD_FIXTURE</DefineConstants>
+	</PropertyGroup>
+	<ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(DncDbgHotReloadAssets)' != ''">
+		<EmbeddedResource Include="$(DncDbgHotReloadAssets)/HotReloadValue.dll" LogicalName="DncDbg.HotReloadValue.dll" />
+		<None Include="$(DncDbgHotReloadAssets)/HotReloadValue.dll" Link="HotReloadValue.dll" CopyToOutputDirectory="Always" />
+		<None Include="$(DncDbgHotReloadAssets)/HotReloadValue.pdb" Link="HotReloadValue.pdb" CopyToOutputDirectory="Always" />
+	</ItemGroup>
 	<ItemGroup Condition="'$(Configuration)' == 'Debug' And $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android' And '$(DiagnosticsEnvironmentFile)' != ''">
 		<AndroidEnvironment Include="$(DiagnosticsEnvironmentFile)" />
 	</ItemGroup>
@@ -109,6 +117,8 @@
 		<AndroidNativeLibrary Include="../../build/native-private/android-x64/libdncdbg_target.so" Abi="x86_64" />
 	</ItemGroup>
 	<Target Name="RejectLegacyRemoteFlags" BeforeTargets="PrepareForBuild">
+		<Error Condition="'$(DncDbgHotReloadAssets)' != '' And (!Exists('$(DncDbgHotReloadAssets)/HotReloadValue.dll') Or !Exists('$(DncDbgHotReloadAssets)/HotReloadValue.pdb'))"
+		       Text="Generate the explicit Hot Reload PE/portable-PDB fixture before building this test profile." />
 		<Error Condition="'$(EnableExperimentalRemoteDebugging)' != '' Or '$(EnableExperimentalPrivateBootstrap)' != '' Or '$(EnableExperimentalTestFaults)' != ''"
 		       Text="Legacy remote opt-in flags were removed. The Debug target agent is enabled by its RID package; DncDbgTestFaults is test-only." />
 	</Target>

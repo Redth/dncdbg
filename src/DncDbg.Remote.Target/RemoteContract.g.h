@@ -22,8 +22,14 @@ enum class Operation {
     Pause = 17,
     Exceptions = 18,
     ExceptionInfo = 19,
+    EnableHotReload = 20,
+    HotReloadStatus = 21,
+    ApplyHotReload = 22,
+    AcquireHotReloadLease = 23,
+    HotReloadLeaseStatus = 24,
+    ReleaseHotReloadLease = 25,
 };
-constexpr int ModelVersion = 5;
+constexpr int ModelVersion = 7;
 inline bool ContractInteger(const Json& value, int64_t minimum, int64_t maximum) {
     if (!value.is_number_integer()) return false;
     if (value.is_number_unsigned()) { uint64_t number = value.get<uint64_t>();
@@ -66,6 +72,13 @@ inline void Validate_RemoteStep(const Json& body);
 inline void Validate_RemoteExceptionRule(const Json& body);
 inline void Validate_RemoteExceptions(const Json& body);
 inline void Validate_RemoteException(const Json& body);
+inline void Validate_RemoteHotReloadConfiguration(const Json& body);
+inline void Validate_RemoteHotReloadStatus(const Json& body);
+inline void Validate_RemoteHotReloadModule(const Json& body);
+inline void Validate_RemoteHotReloadDelta(const Json& body);
+inline void Validate_RemoteHotReloadLeaseRequest(const Json& body);
+inline void Validate_RemoteHotReloadLease(const Json& body);
+inline void Validate_RemoteHotReloadResult(const Json& body);
 inline void Validate_RemoteHello(const Json& body) {
     if (!body.is_object()) throw std::runtime_error("MalformedPayload");
     if (!(body.at("Token").is_string())) throw std::runtime_error("MalformedPayload");
@@ -137,6 +150,9 @@ inline void Validate_RemoteManagedLocation(const Json& body) {
     if (!body.at("Variables").is_array()) throw std::runtime_error("MalformedPayload");
     for (const auto& element : body.at("Variables")) {
         Validate_RemoteManagedVariable(element);
+    }
+    if (body.contains("Version")) {
+        if (!(ContractInteger(body.at("Version"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
     }
 }
 inline void Validate_RemoteManagedVariable(const Json& body) {
@@ -213,6 +229,9 @@ inline void Validate_RemoteFrame(const Json& body) {
     if (body.contains("IlOffset")) {
         if (!(ContractInteger(body.at("IlOffset"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
     }
+    if (body.contains("CodeVersion")) {
+        if (!(ContractInteger(body.at("CodeVersion"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    }
 }
 inline void Validate_RemoteEvaluation(const Json& body) {
     if (!body.is_object()) throw std::runtime_error("MalformedPayload");
@@ -287,6 +306,9 @@ inline void Validate_RemoteMethodSymbols(const Json& body) {
     if (!body.at("Variables").is_array()) throw std::runtime_error("MalformedPayload");
     for (const auto& element : body.at("Variables")) {
         Validate_RemoteManagedVariable(element);
+    }
+    if (body.contains("Version")) {
+        if (!(ContractInteger(body.at("Version"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
     }
 }
 inline void Validate_RemoteSequencePoint(const Json& body) {
@@ -389,6 +411,87 @@ inline void Validate_RemoteException(const Json& body) {
     if (!(body.at("Description").is_string())) throw std::runtime_error("MalformedPayload");
     if (!(body.at("BreakMode").is_string())) throw std::runtime_error("MalformedPayload");
 }
+inline void Validate_RemoteHotReloadConfiguration(const Json& body) {
+    if (!body.is_object()) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Version"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (!body.at("Mvids").is_array()) throw std::runtime_error("MalformedPayload");
+    for (const auto& element : body.at("Mvids")) {
+        if (!(element.is_string())) throw std::runtime_error("MalformedPayload");
+    }
+}
+inline void Validate_RemoteHotReloadStatus(const Json& body) {
+    if (!body.is_object()) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Version"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("State").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!body.at("Modules").is_array()) throw std::runtime_error("MalformedPayload");
+    for (const auto& element : body.at("Modules")) {
+        Validate_RemoteHotReloadModule(element);
+    }
+}
+inline void Validate_RemoteHotReloadModule(const Json& body) {
+    if (!body.is_object()) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Id").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Mvid").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("LoadGeneration"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Generation"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("JitFlags"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Enabled").is_boolean())) throw std::runtime_error("MalformedPayload");
+    if (body.contains("Blocker") && !body.at("Blocker").is_null()) {
+        if (!(body.at("Blocker").is_string())) throw std::runtime_error("MalformedPayload");
+    }
+}
+inline void Validate_RemoteHotReloadDelta(const Json& body) {
+    if (!body.is_object()) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Version"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Stop"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("ModuleId").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("LoadGeneration"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Mvid").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Generation"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("UpdateId").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Metadata").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Il").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!body.at("Methods").is_array()) throw std::runtime_error("MalformedPayload");
+    for (const auto& element : body.at("Methods")) {
+        Validate_RemoteMethodSymbols(element);
+    }
+    if (body.contains("LeaseId")) {
+        if (!(ContractInteger(body.at("LeaseId"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    }
+}
+inline void Validate_RemoteHotReloadLeaseRequest(const Json& body) {
+    if (!body.is_object()) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Version"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Stop"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("ModuleId").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("LoadGeneration"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Mvid").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Generation"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+}
+inline void Validate_RemoteHotReloadLease(const Json& body) {
+    if (!body.is_object()) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Id"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Stop"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("ModuleId").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("LoadGeneration"), (-9223372036854775807LL - 1), 9223372036854775807LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Mvid").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Generation"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("IsHeld").is_boolean())) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("HasCompleteStackInformation").is_boolean())) throw std::runtime_error("MalformedPayload");
+    if (!body.at("ActiveMethodTokens").is_array()) throw std::runtime_error("MalformedPayload");
+    for (const auto& element : body.at("ActiveMethodTokens")) {
+        if (!(ContractInteger(element, -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    }
+}
+inline void Validate_RemoteHotReloadResult(const Json& body) {
+    if (!body.is_object()) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("UpdateId").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(body.at("Disposition").is_string())) throw std::runtime_error("MalformedPayload");
+    if (!(ContractInteger(body.at("Generation"), -2147483648LL, 2147483647LL))) throw std::runtime_error("MalformedPayload");
+    if (body.contains("Message") && !body.at("Message").is_null()) {
+        if (!(body.at("Message").is_string())) throw std::runtime_error("MalformedPayload");
+    }
+}
 inline void ValidateRequest(int operation, const Json& body) {
     switch (operation) {
         case 1: Validate_RemoteHello(body); break;
@@ -410,6 +513,12 @@ inline void ValidateRequest(int operation, const Json& body) {
         case 17: Validate_RemoteEmpty(body); break;
         case 18: Validate_RemoteExceptions(body); break;
         case 19: Validate_RemoteId(body); break;
+        case 20: Validate_RemoteHotReloadConfiguration(body); break;
+        case 21: Validate_RemoteEmpty(body); break;
+        case 22: Validate_RemoteHotReloadDelta(body); break;
+        case 23: Validate_RemoteHotReloadLeaseRequest(body); break;
+        case 24: Validate_RemoteId(body); break;
+        case 25: Validate_RemoteId(body); break;
         default: break;
     }
 }

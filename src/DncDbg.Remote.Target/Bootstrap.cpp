@@ -20,6 +20,7 @@
 #include <pthread.h>
 #include <string>
 #include <sstream>
+#include <set>
 #include <unordered_map>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -69,6 +70,9 @@ Unknown* stoppedThread = nullptr;
 int64_t stopId = 0, nextId = 0;
 bool stopReported = false;
 bool cleaning = false;
+bool hotReloadInvalid = false;
+bool hotReloadApplied = false;
+int64_t hotReloadLeaseId = 0;
 std::unordered_map<int64_t, Unknown*> frames;
 Json catalog = Json::array(), remoteEvents = Json::array();
 Json stopBreakpoints = Json::array();
@@ -82,6 +86,15 @@ void ModelBind(Unknown*);
 void ModelModule(Unknown*, bool);
 void ModelThread(Unknown*, bool);
 void ModelDeactivateStepper();
+void HotReloadLoad(Unknown*);
+void HotReloadUnload(Unknown*);
+void HotReloadCleanup();
+void HotReloadEnable(const Json&);
+Json HotReloadStatus();
+Json HotReloadApply(const Json&);
+Json HotReloadAcquireLease(const Json&);
+Json HotReloadLeaseStatus(int64_t);
+void HotReloadReleaseLease(int64_t);
 Json ModelStackFrame(Frame*, uint32_t, uint32_t, int64_t);
 Json ModelFullStack(const Json& request);
 Json ModelEvaluate(const Json&);
@@ -239,6 +252,8 @@ void ClearFrames() {
 }
 
 void ContinueStop() {
+    if (hotReloadInvalid) throw std::runtime_error("HotReloadRestartRequired");
+    if (hotReloadLeaseId) throw std::runtime_error("HotReloadLeaseHeld");
     if (!stoppedController) throw std::runtime_error("InvalidState");
     Controller* owner = stoppedController;
     stoppedController = nullptr;
@@ -299,6 +314,11 @@ void Pump() {
     }
 #endif
     if (cancel.load()) throw std::runtime_error("Canceled");
+    if (hotReloadInvalid) return;
+    if (hotReloadLeaseId) {
+        HotReloadLeaseStatus(hotReloadLeaseId);
+        return;
+    }
     if (exited.load()) return;
     for (int i = 0; i < 256; ++i) {
         Callback callback{};
@@ -330,8 +350,12 @@ void Pump() {
             return;
         }
         if (!cleaning) {
-            if (callback.kind == CallbackKind::Module) { ModelModule(callback.object, true); BindModule(callback.object); }
-            if (callback.kind == CallbackKind::ModuleRemoved) ModelModule(callback.object, false);
+            if (callback.kind == CallbackKind::Module) {
+                ModelModule(callback.object, true); HotReloadLoad(callback.object); BindModule(callback.object);
+            }
+            if (callback.kind == CallbackKind::ModuleRemoved) {
+                HotReloadUnload(callback.object); ModelModule(callback.object, false);
+            }
             if (callback.kind == CallbackKind::ThreadAdded) ModelThread(callback.object, true);
             if (callback.kind == CallbackKind::ThreadRemoved) ModelThread(callback.object, false);
             if (callback.kind == CallbackKind::Domain) Require(static_cast<AppDomain*>(callback.object)->Attach());
@@ -393,6 +417,7 @@ Json Evaluate(const Json& request) {
 }
 
 #include "RemoteModel.h"
+#include "HotReload.h"
 
 void StartDebugging() {
     if (debug) throw std::runtime_error("InvalidState");
@@ -425,6 +450,22 @@ void StartDebugging() {
 }
 
 void Cleanup() {
+    if (hotReloadLeaseId) {
+        Report("hot-reload-held-lease-exiting", Fail);
+        _exit(89);
+    }
+    // ApplyChanges explicitly invalidates the debug session on failure. Detach
+    // resumes the process, so it is not a safe recovery path in this state.
+    if (hotReloadInvalid) {
+        Report("hot-reload-invalid-session-exiting", Fail);
+        _exit(88);
+    }
+    if (hotReloadApplied) {
+        // CoreCLR refuses Detach after EnC (CORDBG_E_DETACH_FAILED_ON_ENC).
+        // This is an owned target: terminate, never resume under a false detach.
+        Report("hot-reload-session-exit");
+        _exit(0);
+    }
     cleaning = true;
     cancel.store(false);
     bool detachStopped = process && stoppedController && !exited.load();
@@ -457,6 +498,7 @@ void Cleanup() {
     stopBreakpoints = Json::array();
     if (process) { process->Release(); process = nullptr; }
     ModelCleanup();
+    HotReloadCleanup();
     if (ownsInitialize) {
         Report("terminate-enter");
         HResult hr = debug->Terminate();
@@ -529,6 +571,12 @@ void* Run(void*) {
             auto& body = request.at("Body");
             try {
                 ValidateRequest(request.at("Operation").get<int>(), body);
+                if (hotReloadInvalid && request.at("Operation") != 9 && request.at("Operation") != 21)
+                    throw std::runtime_error("HotReloadRestartRequired");
+                if (hotReloadLeaseId && (request.at("Operation") == 3 || request.at("Operation") == 7 ||
+                    request.at("Operation") == 10 || request.at("Operation") == 16 ||
+                    request.at("Operation") == 17 || request.at("Operation") == 20))
+                    throw std::runtime_error("HotReloadLeaseHeld");
                 Json result = Json::object();
                 switch (request.at("Operation").get<int>()) {
                     case 2:
@@ -609,6 +657,12 @@ void* Run(void*) {
                     case 17: ModelPause(); break;
                     case 18: ModelExceptions(body); break;
                     case 19: result = ModelException(body.at("Id").get<int64_t>()); break;
+                    case 20: HotReloadEnable(body); break;
+                    case 21: result = HotReloadStatus(); break;
+                    case 22: result = HotReloadApply(body); break;
+                    case 23: result = HotReloadAcquireLease(body); break;
+                    case 24: result = HotReloadLeaseStatus(body.at("Id").get<int64_t>()); break;
+                    case 25: HotReloadReleaseLease(body.at("Id").get<int64_t>()); break;
                     default: wire.Reply(request, Json::object(), "UnsupportedOperation"); continue;
                 }
                 wire.Reply(request, result);
