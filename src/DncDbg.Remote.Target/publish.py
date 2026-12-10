@@ -143,14 +143,14 @@ def copy_single_file(source, destination):
     shutil.copy2(source, destination / source.name)
 
 
-def write_inventory(output, rid):
+def write_inventory(output, rid, runtime_version=None):
     def digest(path):
         hash = hashlib.sha256()
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 hash.update(block)
         return hash.hexdigest()
-    runtime_version = "11.0.0" if rid == "android-arm64" else LOCK["version"]
+    runtime_version = runtime_version or ("11.0.0" if rid in ("android-arm64", "maccatalyst-arm64") else LOCK["version"])
     manifest = {"SchemaVersion": 1, "Rid": rid, "RuntimeVersion": runtime_version,
                 "Files": {p.relative_to(output).as_posix(): digest(p)
                           for p in sorted(output.rglob("*"), key=lambda p: p.relative_to(output).as_posix())
@@ -160,7 +160,7 @@ def write_inventory(output, rid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rid", required=True, choices=["linux-x64", "linux-arm64", "osx-arm64", "android-arm64", "android-x64", "iossimulator-arm64", "ios-arm64"])
+    parser.add_argument("--rid", required=True, choices=["linux-x64", "linux-arm64", "osx-arm64", "android-arm64", "android-x64", "iossimulator-arm64", "ios-arm64", "maccatalyst-arm64"])
     parser.add_argument("--output", type=Path, required=True)
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument("--include-runtime", action="store_true")
@@ -210,7 +210,7 @@ def main():
             copy_payload(args.payload_directory, output / "payload")
         elif args.payload_file:
             copy_single_file(args.payload_file, output / "payload")
-    write_inventory(output, args.rid)
+    write_inventory(output, args.rid, args.runtime_directory.resolve().name if args.runtime_directory else None)
     print(output)
 
 

@@ -24,6 +24,7 @@ public sealed record NativeImageIdentity(string BuildId, string CodeHash)
             {
                 "iOSSimulator" => MachO(image, 7),
                 "iOSDevice" => MachO(image, 2),
+                "MacCatalyst" => MachO(image, 6),
                 "MacOSNativeHost" => MachO(image, 1),
                 "Android" or "LinuxNativeHost" => Elf(image),
                 _ => throw new InvalidDataException("Unsupported native image platform."),

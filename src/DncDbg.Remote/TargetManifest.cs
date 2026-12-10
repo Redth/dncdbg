@@ -28,7 +28,7 @@ public static class TargetManifestPolicy
         string os = profile.Runtime.Platform switch
         {
             "LinuxNativeHost" => "linux", "MacOSNativeHost" => "macos",
-            "Android" => "android", "iOSSimulator" or "iOSDevice" => "ios",
+            "Android" => "android", "iOSSimulator" or "iOSDevice" => "ios", "MacCatalyst" => "maccatalyst",
             _ => throw new PlatformNotSupportedException("Unqualified target runtime platform."),
         };
         string architecture = profile.Runtime.Architecture switch
@@ -43,7 +43,7 @@ public static class TargetManifestPolicy
         TargetAgentIdentity agent = profile.Agent;
         if (string.IsNullOrWhiteSpace(agent.Name) || agent.ProtocolVersion != RemoteProtocol.Version ||
             agent.ModelVersion != RemoteContract.ModelVersion || !Hex(agent.BuildId, 64) || !Hex(agent.Sha256, 64) ||
-            agent.ImageKind != (os == "ios" ? "linked-executable" : "native-library") ||
+            agent.ImageKind != (os is "ios" or "maccatalyst" ? "linked-executable" : "native-library") ||
             agent.Rid != (os == "macos" ? "osx" : os == "ios" && profile.Runtime.Platform == "iOSSimulator" ? "iossimulator" : os)
                 + "-" + architecture)
             throw new InvalidDataException("The target agent must have an exact RID, build/hash and matching protocol/model.");

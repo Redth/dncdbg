@@ -119,7 +119,7 @@ void Report(const char* phase, HResult result = 0) {
 }
 
 bool PlatformAllowed() {
-#if defined(__aarch64__) && defined(__APPLE__) && TARGET_OS_IOS
+#if defined(__aarch64__) && defined(__APPLE__) && (TARGET_OS_IOS || TARGET_OS_MACCATALYST)
     return true;
 #elif (defined(__aarch64__) || defined(__x86_64__)) && defined(__ANDROID__)
     return true;

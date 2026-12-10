@@ -15,6 +15,7 @@ Architecture: [remote-architecture.md](remote-architecture.md).
 | Android x64 | `android`, ADB | Hosted Ubuntu 24.04/KVM exact emulator | Emulator only |
 | Android arm64 | `android`, ADB | Local exact emulator | USB/paired-TLS route implemented; **not executed on physical hardware** |
 | iOS simulator arm64 | `appleSimulator` | Local exact simulator; hosted macOS gate | Simulator only |
+| Mac Catalyst arm64 | `macCatalyst` | Local sealed .NET 11.0.0 GA app; live breakpoint and held-lease Hot Reload | Explicitly provisioned development app |
 | iOS arm64 device | `appleDevice` + structured commands + secure tunnel | Exact SDK runtime images/DBI exports and RID agent build checked | **Not executed; signing, entitlements and real-device debugger behavior require qualification** |
 
 This matrix describes implemented routes and required proofs, not the live state
@@ -24,9 +25,11 @@ skip. A device transport contract/fake does not count as physical-device executi
 
 Remote target images are **exact-build pinned**. Android arm64 defaults to released
 .NET **11.0.0**. Its original `11.0.0-rc.1.26425.128` profile remains available via
-`remote.target.android.runtimeVersion`; Android x64, Apple and native-host profiles
-still use their original RC1 identities. Selecting a version never permits
-roll-forward, changed image bytes or another platform's DBI/DAC.
+`remote.target.android.runtimeVersion`. iOS Simulator likewise supports explicit
+GA selection and retains its RC1 default. Mac Catalyst pins GA, macOS NativeHost
+selects RC1 or GA by exact runtime directory, and the other original tuples
+are unchanged. Selecting a version never permits roll-forward, changed measured
+code or another platform's DBI/DAC.
 The host API/configuration is stable; CoreCLR private DBI startup remains a private,
 version-fragile implementation dependency. Mono, NativeAOT, arbitrary framework
 versions and unlisted OS/architecture combinations are rejected. Adding another
@@ -321,21 +324,90 @@ the hosted SDK provisioning and both emulator tuples. Preflight requires its
 official `aapt2` and `apksigner.jar` before boot/build. It does not silently use the
 SDK's different default version or discover the newest installed tools.
 
-## Apple simulator and physical device
+## Apple simulator, Mac Catalyst and physical device
 
-Simulator target:
+For DAP `launch`, put the following inside `arguments.remote`. `assetsPath`
+contains the host-trusted `dncdbg-agent.json` and `dncdbg-package.json`, plus
+matching PE/portable PDB pairs for the modules you intend to debug. Stage those
+pairs rather than pointing to the entire SDK output. `outputPath` is a private
+directory for session output.
 
 ```json
 {
+  "assetsPath": "/absolute/sealed-assets",
+  "outputPath": "/absolute/private-debug-output",
   "target": { "provider": "appleSimulator", "apple": {
     "applicationId": "com.vendor.sensor",
     "deviceId": "EXACT_BOOTED_SIMULATOR_UDID",
     "appPath": "/absolute/Sensor.app",
-    "runtimeIdentifier": "iossimulator-arm64"
+    "runtimeIdentifier": "iossimulator-arm64",
+    "runtimeVersion": "11.0.0"
   }},
   "tunnel": { "provider": "loopback" }
 }
 ```
+
+For Mac Catalyst, use the same outer paths and loopback tunnel, but replace
+`target` with:
+
+```json
+{
+  "provider": "macCatalyst",
+  "macCatalyst": {
+    "applicationId": "com.vendor.sensor",
+    "appPath": "/absolute/Sensor.app",
+    "runtimeVersion": "11.0.0"
+  }
+}
+```
+
+Seal the final signed app with `dncdbg-target-control seal-mobile maccatalyst-arm64
+APP SOURCE_AGENT_MANIFEST ASSETS ""`. The Catalyst provider checks
+`Contents/Info.plist`, `Contents/MacOS/<CFBundleExecutable>`, the signature and the
+bundle digest. Standard relative framework links are included in that digest;
+absolute or parent-traversing links are rejected. The provider starts the exact
+executable directly, not via Launch Services, and only accepts the started
+PID's descriptor. The linked startup code reads
+`DNCDBG_SESSION_ID` and writes `dncdbg-remote.json` (or
+`dncdbg-startup-error.json`) in the private `DNCDBG_APP_SESSION_DIRECTORY`.
+Use an explicitly provisioned development build with access to that directory
+and to a loopback listener. The fixture uses Debug-only entitlements; the
+provider does not change entitlements or bypass the App Sandbox.
+Do not pass simulator IDs to Catalyst. Terminating a Catalyst session stops
+only the owned process; it never installs, replaces or uninstalls an app.
+The GA Catalyst profile supports `remote.hotReloadModules` and held leases.
+The GA Simulator supports source breakpoints but does not advertise Hot Reload:
+the stopped-stack check refused the lease before applying any delta.
+
+For macOS NativeHost GA, keep the [`nativeHost` launch contract](../tests/DncDbg.NativeHostTests/README.md#what-actually-runs);
+use the macOS `.dylib` agent, the exact `.../shared/Microsoft.NETCore.App/11.0.0`
+runtime directory and a runtimeconfig requesting `11.0.0` without roll-forward.
+The host executable and target agent must be the matching macOS arm64 builds.
+
+### .NET 11.0.0 GA Apple runtime measurements
+
+These are the official `Microsoft.NETCore.App.Runtime.<rid>/11.0.0` artifacts;
+the Microsoft author signature and NuGet.org countersignature were verified.
+The runtime policy fingerprints the Mach-O UUID and SHA-256 of `__text` (its
+`CodeHash`), not the full-file hash: Apple app signing can change the file without
+changing the executable code. The full-file SHA-256 below is for the original
+package bytes. App admission independently hashes the complete signed bundle and
+its final linked executable. All nine libraries export `DllMain`; only DBI
+exports `CoreCLRCreateCordbObject3`, and both exports are required from the exact DBI.
+
+| RID | Dylib | Mach-O UUID | `__text` SHA-256 | Full-file SHA-256 |
+|---|---|---|---|---|
+| iossimulator-arm64 | libcoreclr | `37289EAE-0BED-3610-8C3C-E2A564EA96A9` | `9A256FFF94BA0DE3920673700DD69065FD1E8C958F803613B2BAA09F568F61E1` | `F52F2AD21D8D516836A73C6CB21C04EFA3A321EF3044E87240EFBD509D67BC98` |
+| iossimulator-arm64 | libmscordbi | `DC8370BF-CEC9-3650-B3A9-D1AE4491EF96` | `1AACE9959E6DB9F9B83FE7AFE46D163EDA1273FCA46CA0133AB199E319294E87` | `DFD195783587007DDDA5606C398A6E6317E6F13032EC7A57852F6A6AE203FAA7` |
+| iossimulator-arm64 | libmscordaccore | `C183A5E2-9382-355B-B314-FDE540D2566E` | `48CD8818FCE94FFB6BE4BCD81E113841AE0E705D525F22D2F5EA2AA1730380F0` | `F9D1C7A4F8CB46304A8FA4C545B8AED83843868ECC72F97B414F48EE5D9777EF` |
+| maccatalyst-arm64 | libcoreclr | `EFF3E2B5-260E-3382-82B9-785D0A82D452` | `4358D3BF43FCF08B2BC28D70FEFE0AE192CFF81AB0BE4FE7B2DF7D90C4B07E3C` | `FB9C2D25253B0991243EDF1ED929E8614AA25531852953BA6BEAFA66C0FD28EF` |
+| maccatalyst-arm64 | libmscordbi | `164EF47D-EAE5-3920-AB43-5ABC850966BE` | `71782954BB59BEC8299E62AA71D7090133122003A005C4BFA3A6149CC728051B` | `D49880E0EF679B463F7B518FA471AD10D0BCD196EB9E760AF44A2D64D00DD3D0` |
+| maccatalyst-arm64 | libmscordaccore | `FE4735A3-EB03-3ABE-BA52-747114A8D947` | `70F2599A26F0522DCA05CA806027193BBD7432C07568E36F470D66E3EC6739A4` | `8E1230FC3168D02BA76C0E548A2134839781CEEA62D3CBA59709C393151B27D8` |
+| osx-arm64 | libcoreclr | `CA039466-FDB0-358D-A4B1-3A0472B0127C` | `DEFD435108C04741957272FE53A071F3E65A859E8ADDD0FDFEA69259ABB3E52F` | `7A42C04E5A0E640D3B0094E27F9A63D8D0BE46F15BE1D46C17A70226ACC93F9C` |
+| osx-arm64 | libmscordbi | `24963F9F-0C83-31BE-A9E3-1206253E2933` | `C00ED26A316C781117F43AAA939BE1C0C18C22F246CFBCA3127B6580BD1E4EA8` | `0F80514DBA87F2A8948173C08DD293FAC9C555E8274BA4D7D3559B37AD75BBA4` |
+| osx-arm64 | libmscordaccore | `F8B2F7E8-9870-3A34-BC5F-A320D68AA867` | `4C1B9D54C571089A17534D98FB9DD4FDAB5FDC358731914A5EA68F27F61F900F` | `169E8559AFA1899E4CA946EE1E3867B68902DF36FEDCBDD711C59D032CE78924` |
+
+### Physical iOS
 
 Physical Apple targets use `provider: "appleDevice"` with a `commands` member.
 The vendor's signed development application embeds the `ios-arm64` target agent,

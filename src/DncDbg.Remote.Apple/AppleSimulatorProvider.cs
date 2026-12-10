@@ -10,6 +10,7 @@ public sealed record AppleSimulatorOptions
     public required string DeviceId { get; init; }
     public required string AppPath { get; init; }
     public string RuntimeIdentifier { get; init; } = "iossimulator-arm64";
+    public string? RuntimeVersion { get; init; }
     public bool ReplaceExisting { get; init; }
     public bool UninstallOnDisconnect { get; init; }
 }
@@ -36,7 +37,7 @@ public sealed class AppleSimulatorProvider : IRemoteTargetProvider
             !Regex.IsMatch(options.ApplicationId, @"\A[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+\z") ||
             !Directory.Exists(options.AppPath) || !options.AppPath.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Apple simulator targets require exact IDs and an installable app bundle.");
-        Profile = ApplicationProfiles.ForRid("iossimulator-arm64", agentManifest);
+        Profile = ApplicationProfiles.ForRid(options.RuntimeIdentifier, agentManifest, options.RuntimeVersion);
         package = ApplicationPackagePolicy.Read(agentManifest);
     }
 

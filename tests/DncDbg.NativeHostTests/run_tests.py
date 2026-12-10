@@ -93,9 +93,14 @@ class Proof:
             root = Path(metadata["Properties"]["NetCoreRoot"])
             candidate = root / "shared/Microsoft.NETCore.App" / LOCK["version"]
             self.runtime = candidate if candidate.is_dir() else install(self.rid, ROOT / "build/native-runtime")
+        self.runtime_version = self.runtime.name
         self.run("dotnet", "tests/DncDbg.RemoteTests/bin/Release/net10.0/DncDbg.RemoteTests.dll",
                  "--native-host-capabilities", self.runtime)
         self.run("dotnet", "build", HERE / "Payload/Payload.csproj", "-c", "Debug", "--nologo", "-v:q")
+        self.component_config = self.bin / "Payload.runtimeconfig.json"
+        runtime_config = {"runtimeOptions": {"tfm": "net11.0", "rollForward": "Disable",
+                          "framework": {"name": "Microsoft.NETCore.App", "version": self.runtime_version}}}
+        self.component_config.write_text(json.dumps(runtime_config))
         self.deltas = self.output / "hot-reload-deltas"
         self.run("dotnet", "tests/DncDbg.RemoteTests/bin/Release/net10.0/DncDbg.RemoteTests.dll",
                  "--hot-reload-contracts", self.deltas)
@@ -112,8 +117,7 @@ class Proof:
         application = self.bin / "application"
         self.run("dotnet", "publish", ROOT / "tests/RemoteBreakpointApp", "-c", "Debug",
                  "--artifacts-path", self.output / "application-compilation", "-o", application, "--nologo", "-v:q")
-        (application / "RemoteBreakpointApp.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {
-            "tfm": "net11.0", "framework": {"name": "Microsoft.NETCore.App", "version": LOCK["version"]}}}))
+        (application / "RemoteBreakpointApp.runtimeconfig.json").write_text(json.dumps(runtime_config))
         metadata = json.loads(self.run("dotnet", "msbuild", HERE / "Payload/Payload.csproj",
                                       "-getProperty:NetCoreRoot", "-getItem:KnownAppHostPack"))
         pack = next(item for item in metadata["Items"]["KnownAppHostPack"] if item["TargetFramework"] == "net10.0")
@@ -154,7 +158,7 @@ class Proof:
         return {"assetsPath": str(self.payload), "outputPath": str(directory / "targets"), "tunnel": tunnel,
                 "startupTimeoutSeconds": 30, "target": {"provider": "nativeHost", "nativeHost": {
                     "hostPath": str(self.host), "agentPath": str(self.agent), "assemblyPath": str(self.payload / "Payload.dll"),
-                    "runtimeDirectory": str(self.runtime), "runtimeConfigPath": str(self.payload / "Payload.runtimeconfig.json"),
+                    "runtimeDirectory": str(self.runtime), "runtimeConfigPath": str(self.component_config),
                     "entryPointType": "NativeHostPayload.Entry, Payload", "mode": "component"}}}
 
     def dap(self, directory, adapter):
@@ -740,7 +744,7 @@ class Proof:
         destination.mkdir(exist_ok=True)
         head = self.env.get("DNCDBG_SOURCE_HEAD") or subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-        manifest = {"head": head, "rid": self.rid, "runtime": LOCK["version"], "passed": passed,
+        manifest = {"head": head, "rid": self.rid, "runtime": getattr(self, "runtime_version", LOCK["version"]), "passed": passed,
                     "error": error, "gates": self.checks, "files": {}}
         status = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True)
         manifest["dirty"] = bool(status.stdout.strip()) if status.returncode == 0 else self.env.get("DNCDBG_SOURCE_DIRTY") == "true"

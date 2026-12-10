@@ -128,7 +128,7 @@ internal sealed class NativeHostProvider(TargetStartInfo options, string outputR
                     }
                     if (!process.HasExited)
                     {
-                        process.Kill(entireProcessTree: true);
+                        process.Kill();
                         await process.WaitForExitAsync(token);
                     }
                 }

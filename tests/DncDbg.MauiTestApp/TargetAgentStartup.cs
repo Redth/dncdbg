@@ -14,7 +14,10 @@ internal static class TargetAgentStartup
     public static string? SessionId { get; private set; }
     public static bool DebuggerOnly { get; private set; }
     public static string Status { get; private set; } = "Target agent not started.";
-    private static string PathFor(string name) => Path.Combine(FileSystem.AppDataDirectory, name);
+    private static string PathFor(string name) => Path.Combine(
+        OperatingSystem.IsMacCatalyst()
+            ? Environment.GetEnvironmentVariable("DNCDBG_APP_SESSION_DIRECTORY") ?? FileSystem.AppDataDirectory
+            : FileSystem.AppDataDirectory, name);
 
     public static bool ConsumeDebuggerOnlyMode()
     {
@@ -35,9 +38,11 @@ internal static class TargetAgentStartup
     {
         try
         {
-            bool apple = OperatingSystem.IsIOS();
-            string platform = apple ? DeviceInfo.DeviceType == DeviceType.Virtual ? "iOSSimulator" : "iOSDevice" : "Android";
-            string rid = apple ? platform == "iOSSimulator" ? "iossimulator-arm64" : "ios-arm64" :
+            bool catalyst = OperatingSystem.IsMacCatalyst();
+            bool apple = catalyst || OperatingSystem.IsIOS();
+            string platform = catalyst ? "MacCatalyst" :
+                apple ? DeviceInfo.DeviceType == DeviceType.Virtual ? "iOSSimulator" : "iOSDevice" : "Android";
+            string rid = catalyst ? "maccatalyst-arm64" : apple ? platform == "iOSSimulator" ? "iossimulator-arm64" : "ios-arm64" :
                 RuntimeInformation.ProcessArchitecture == Architecture.X64 ? "android-x64" : "android-arm64";
             if (Native.ContractVersion() != RemoteContract.ModelVersion)
                 throw new PlatformNotSupportedException("Target agent/host model mismatch; redeploy matching RID assets.");
@@ -50,7 +55,7 @@ internal static class TargetAgentStartup
                 ?? throw new InvalidDataException("The actual loaded target-agent image cannot be located.");
             if (apple)
             {
-#if IOS
+#if IOS || MACCATALYST
                 string executable = Foundation.NSBundle.MainBundle.ExecutablePath
                     ?? throw new InvalidDataException("The final Apple executable cannot be located.");
                 if (Path.GetFullPath(agentImage) != Path.GetFullPath(executable))
@@ -97,12 +102,13 @@ internal static class TargetAgentStartup
             File.Delete(marker);
             if (session.Length != 32 || !session.All(Uri.IsHexDigit))
                 throw new InvalidDataException("Start the application through a generation-owned remote provider.");
-            var profile = new TargetProfile(1, apple ? "ios" : "android",
-                RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), identity, agent, ApplicationProfiles.FeaturesForRid(rid));
+            string[] features = ApplicationProfiles.FeaturesForRid(rid, identity.RuntimeVersion);
+            var profile = new TargetProfile(1, catalyst ? "maccatalyst" : apple ? "ios" : "android",
+                RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), identity, agent, features);
             TargetManifestPolicy.ValidateProfile(profile);
             var capabilities = new RemoteCapabilities(RuntimeInformation.FrameworkDescription, profile.Os, true, null,
                 PrivateBootstrapPolicy.Bootstrap, identity, "Qualified CoreCLR target agent", RemoteContract.ModelVersion, "coreclr",
-                ApplicationProfiles.FeaturesForRid(rid));
+                features);
             File.WriteAllText(PathFor("dncdbg-preflight.json"),
                 JsonSerializer.Serialize(capabilities, RemoteJson.Default.RemoteCapabilities));
             string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -141,7 +147,7 @@ internal static class TargetAgentStartup
 
     private static class Native
     {
-#if IOS
+#if IOS || MACCATALYST
         private const string Library = "__Internal";
 #else
         private const string Library = "dncdbg_target";

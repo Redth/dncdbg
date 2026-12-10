@@ -91,9 +91,9 @@ public static partial class ApplicationPackagePolicy
                 AndroidImagePath(rid), FileHash(app), androidBuildToolsVersion);
             agent = source with { Sha256 = actual, ImageKind = "native-library" };
         }
-        else if (rid is "iossimulator-arm64" or "ios-arm64")
+        else if (IsAppleApplication(rid))
         {
-            var observed = await AppleIdentityAsync(app, token);
+            var observed = await AppleIdentityAsync(app, rid, token);
             string executable = Path.Combine(app, observed.Executable);
             if (File.ReadAllBytes(executable).AsSpan().IndexOf(Encoding.ASCII.GetBytes(source.BuildId)) >= 0)
             {
@@ -101,7 +101,7 @@ public static partial class ApplicationPackagePolicy
                 // the agent's linked code/data and its CodeDirectory; never the intermediate archive.
                 agent = source with { Sha256 = FileHash(executable), ImageKind = "linked-executable" };
                 identity = new(1, rid, observed.Id, observed.Code, observed.Version, observed.Signer,
-                    observed.Executable, BundleHash(app));
+                    observed.Executable, BundleHash(app, allowFrameworkLinks: rid == "maccatalyst-arm64"));
             }
             else throw new InvalidDataException("The final executable does not contain the trusted linked agent build identity.");
         }
@@ -131,13 +131,14 @@ public static partial class ApplicationPackagePolicy
         }
         else
         {
-            if (agent.Rid is not ("iossimulator-arm64" or "ios-arm64") || agent.ImageKind != "linked-executable")
+            if (!IsAppleApplication(agent.Rid) || agent.ImageKind != "linked-executable")
                 throw new InvalidDataException("Apple admission requires the final linked executable, not an archive hash.");
             SafeRelative(expected.ImagePath);
             EqualHash(FileHash(Path.Combine(app, expected.ImagePath)), agent.Sha256,
                 "Final linked Apple agent executable differs from the host-trusted image.");
-            EqualHash(BundleHash(app), expected.PackageSha256, "Apple signed bundle differs from its trusted final package.");
-            var observed = await AppleIdentityAsync(app, token);
+            EqualHash(BundleHash(app, allowFrameworkLinks: agent.Rid == "maccatalyst-arm64"), expected.PackageSha256,
+                "Apple signed bundle differs from its trusted final package.");
+            var observed = await AppleIdentityAsync(app, agent.Rid, token);
             if (observed.Id != expected.ApplicationId || observed.Code != expected.VersionCode ||
                 observed.Version != expected.VersionName || observed.Signer != expected.SigningIdentity ||
                 observed.Executable != expected.ImagePath)
@@ -168,29 +169,36 @@ public static partial class ApplicationPackagePolicy
         return (package.Groups[1].Value, package.Groups[2].Value, package.Groups[3].Value, certificates[0]);
     }
 
+    private static bool IsAppleApplication(string rid) => rid is "iossimulator-arm64" or "ios-arm64" or "maccatalyst-arm64";
+
     private static async Task<(string Id, string Code, string Version, string Signer, string Executable)> AppleIdentityAsync(
-        string app, CancellationToken token)
+        string app, string rid, CancellationToken token)
     {
         app = Path.GetFullPath(app);
-        string info = Path.Combine(app, "Info.plist");
+        bool catalyst = rid == "maccatalyst-arm64";
+        string info = Path.Combine(app, catalyst ? "Contents/Info.plist" : "Info.plist");
         async Task<string> Plist(string key) =>
             await ApplicationProfiles.CommandAsync("plutil", ["-extract", key, "raw", "-o", "-", info], token);
         string executable = await Plist("CFBundleExecutable");
         SafeRelative(executable);
+        if (executable != Path.GetFileName(executable))
+            throw new InvalidDataException("CFBundleExecutable must name a single file.");
         await ApplicationProfiles.CommandAsync("codesign", ["--verify", "--deep", "--strict", app], token);
         CommandResult details = await RemoteCommand.RunAsync(new()
             { Executable = "codesign", Arguments = ["-d", "--verbose=4", app] }, token);
         Match signing = AppleSignature().Match(details.StandardError + "\n" + details.StandardOutput);
         if (details.ExitCode != 0 || !signing.Success) throw new InvalidDataException("Apple final executable has no verified CodeDirectory identity.");
         return (await Plist("CFBundleIdentifier"), await Plist("CFBundleVersion"),
-            await Plist("CFBundleShortVersionString"), signing.Groups[1].Value, executable);
+            await Plist("CFBundleShortVersionString"), signing.Groups[1].Value,
+            catalyst ? "Contents/MacOS/" + executable : executable);
     }
 
-    public static string BundleHash(string directory)
+    public static string BundleHash(string directory, bool allowFrameworkLinks = false)
     {
         if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("Apple package must be a regular app bundle.");
         var files = new List<string>();
+        var links = new SortedDictionary<string, string>(StringComparer.Ordinal);
         int entries = 0;
         Scan(directory);
         files.Sort(StringComparer.Ordinal);
@@ -205,6 +213,13 @@ public static partial class ApplicationPackagePolicy
             hash.AppendData(Encoding.UTF8.GetBytes(relative.Replace(Path.DirectorySeparatorChar, '/') + "\0" +
                 size.ToString(CultureInfo.InvariantCulture) + "\0" + FileHash(path) + "\n"));
         }
+        foreach (var (relative, target) in links)
+        {
+            string path = Path.Combine(directory, relative);
+            if (!File.Exists(path) && !Directory.Exists(path))
+                throw new InvalidDataException("A framework link must resolve to an existing bundle entry.");
+            hash.AppendData(Encoding.UTF8.GetBytes(relative + "\0link\0" + target + "\n"));
+        }
         return Convert.ToHexString(hash.GetHashAndReset());
 
         void Scan(string current)
@@ -213,8 +228,16 @@ public static partial class ApplicationPackagePolicy
             {
                 if (++entries > 20000) throw new InvalidDataException("Package exceeds its entry bound.");
                 if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidDataException("A measured package cannot contain symbolic links.");
-                if (Directory.Exists(path)) Scan(path);
+                {
+                    string relative = Path.GetRelativePath(directory, path).Replace(Path.DirectorySeparatorChar, '/');
+                    if (!allowFrameworkLinks || !relative.StartsWith("Contents/Frameworks/", StringComparison.Ordinal))
+                        throw new InvalidDataException("A measured package cannot contain symbolic links outside Catalyst frameworks.");
+                    string target = new FileInfo(path).LinkTarget ?? throw new InvalidDataException("Invalid framework symbolic link.");
+                    SafeRelative(relative);
+                    SafeRelative(target);
+                    links.Add(relative, target);
+                }
+                else if (Directory.Exists(path)) Scan(path);
                 else
                 {
                     if (files.Count >= 10000) throw new InvalidDataException("Package exceeds its file bound.");

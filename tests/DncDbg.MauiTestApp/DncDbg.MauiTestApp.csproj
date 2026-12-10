@@ -33,7 +33,7 @@
 		<WindowsPackageType>None</WindowsPackageType>
 
 		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
-		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">15.0</SupportedOSPlatformVersion>
+		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">17.0</SupportedOSPlatformVersion>
 		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">24.0</SupportedOSPlatformVersion>
 		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</SupportedOSPlatformVersion>
 		<TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
@@ -107,8 +107,8 @@
 	<ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(RuntimeIdentifier)' == 'iossimulator-arm64'">
 		<NativeReference Include="../../build/native-private/iossimulator-arm64/libdncdbg_target.a" Kind="Static" ForceLoad="true" IsCxx="true" SmartLink="false" />
 	</ItemGroup>
-	<ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(RuntimeIdentifier)' == 'ios-arm64'">
-		<NativeReference Include="../../build/native-private/ios-arm64/libdncdbg_target.a" Kind="Static" ForceLoad="true" IsCxx="true" SmartLink="false" />
+	<ItemGroup Condition="'$(Configuration)' == 'Debug' And ('$(RuntimeIdentifier)' == 'ios-arm64' Or '$(RuntimeIdentifier)' == 'maccatalyst-arm64')">
+		<NativeReference Include="../../build/native-private/$(RuntimeIdentifier)/libdncdbg_target.a" Kind="Static" ForceLoad="true" IsCxx="true" SmartLink="false" />
 	</ItemGroup>
 	<ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(RuntimeIdentifier)' == 'android-arm64'">
 		<AndroidNativeLibrary Include="../../build/native-private/android-arm64/libdncdbg_target.so" Abi="arm64-v8a" />
@@ -125,8 +125,8 @@
 	<Target Name="BuildDebugTargetAgent" BeforeTargets="PrepareForBuild" Condition="'$(Configuration)' == 'Debug' And '$(TargetFramework)' != ''">
 		<Error Condition="'$(UseMonoRuntime)' == 'true' Or '$(PublishAot)' == 'true'"
 		       Text="This qualified target agent requires CoreCLR, not Mono/NativeAOT." />
-		<Error Condition="'$(RuntimeIdentifier)' != 'iossimulator-arm64' And '$(RuntimeIdentifier)' != 'ios-arm64' And '$(RuntimeIdentifier)' != 'android-arm64' And '$(RuntimeIdentifier)' != 'android-x64'"
-		       Text="This fixture has qualified iOS simulator/Android RID assets only. Physical Apple targets require an independently qualified runtime profile and external device route." />
+		<Error Condition="'$(RuntimeIdentifier)' != 'iossimulator-arm64' And '$(RuntimeIdentifier)' != 'ios-arm64' And '$(RuntimeIdentifier)' != 'maccatalyst-arm64' And '$(RuntimeIdentifier)' != 'android-arm64' And '$(RuntimeIdentifier)' != 'android-x64'"
+		       Text="This fixture requires a qualified Apple or Android RID. Physical Apple targets require an independently qualified runtime profile and external device route." />
 		<Exec Command="python3 &quot;$(MSBuildProjectDirectory)/../../src/DncDbg.Remote.Target/build.py&quot; $(RuntimeIdentifier) --configuration Debug $(_DncDbgFaultArgument)" />
 	</Target>
 	<Target Name="SealDebugMobilePackage" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug' And '$(TargetFramework)' != ''">
@@ -135,7 +135,7 @@
 		         RemoveProperties="RuntimeIdentifier;RuntimeIdentifiers;TargetFrameworks;TargetFramework;SelfContained;PublishAot"
 		         Properties="Configuration=$(Configuration);TargetFramework=net10.0;SelfContained=false" />
 		<PropertyGroup>
-			<_DncDbgInstallable>$(OutputPath)$(AssemblyName).app</_DncDbgInstallable>
+			<_DncDbgInstallable>$(AppBundleDir)</_DncDbgInstallable>
 			<_DncDbgInstallable Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">$(OutputPath)$(ApplicationId)-Signed.apk</_DncDbgInstallable>
 		</PropertyGroup>
 		<Exec Command="dotnet &quot;$(MSBuildProjectDirectory)/../../src/DncDbg.TargetControl/bin/$(Configuration)/net10.0/dncdbg-target-control.dll&quot; seal-mobile $(RuntimeIdentifier) &quot;$(_DncDbgInstallable)&quot; &quot;$(MSBuildProjectDirectory)/../../build/native-private/$(RuntimeIdentifier)/dncdbg-agent.json&quot; &quot;$(OutputPath).&quot; &quot;$(AndroidSdkBuildToolsVersion)&quot;" />
@@ -143,7 +143,10 @@
 	<PropertyGroup Condition="'$(Configuration)' == 'Debug' And $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">
 		<CodesignEntitlements>Platforms/iOS/Entitlements.Debug.plist</CodesignEntitlements>
 	</PropertyGroup>
-	<PropertyGroup Condition="'$(RuntimeIdentifier)' == 'iossimulator-arm64'">
+	<PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(RuntimeIdentifier)' == 'maccatalyst-arm64'">
+		<CodesignEntitlements>Platforms/MacCatalyst/Entitlements.Debug.plist</CodesignEntitlements>
+	</PropertyGroup>
+	<PropertyGroup Condition="'$(RuntimeIdentifier)' == 'iossimulator-arm64' Or '$(RuntimeIdentifier)' == 'maccatalyst-arm64'">
 		<EnableCodeSigning>true</EnableCodeSigning>
 		<CodesignKey>-</CodesignKey>
 		<CodesignRequireProvisioningProfile>false</CodesignRequireProvisioningProfile>

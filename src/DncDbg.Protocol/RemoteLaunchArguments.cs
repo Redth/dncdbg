@@ -35,6 +35,7 @@ public sealed class RemoteTargetArguments
     public SshTargetOptions? Ssh { get; set; }
     public AndroidTargetOptions? Android { get; set; }
     public AppleSimulatorOptions? Apple { get; set; }
+    public MacCatalystAppOptions? MacCatalyst { get; set; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Additional { get; set; }
 }
 

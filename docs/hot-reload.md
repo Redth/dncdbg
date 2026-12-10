@@ -14,8 +14,9 @@ manifest together. An incompatible model is rejected, not silently upgraded.
 Model 7 alone does not distinguish every experimental increment: use matching
 rebuilt artifacts, not an earlier model-7 native agent with a newer adapter.
 `hotReload-v1` negotiates the experimental subprotocol; absence means unsupported.
-It is offered on the exact native-host and Android CoreCLR profiles, not Apple,
-Mono, NativeAOT or the local desktop engine. A provider advertising the protocol
+It is offered on the exact native-host (including macOS arm64 .NET 11.0.0 GA),
+Android CoreCLR and Mac Catalyst arm64 .NET 11.0.0 GA profiles, not iOS, Mono,
+NativeAOT or the local desktop engine. A provider advertising the protocol
 does not prove an arbitrary runtime/module is eligible.
 
 ## Deliberate first-version limits
@@ -30,6 +31,9 @@ does not prove an arbitrary runtime/module is eligible.
 - Explicitly stop the target first (normal breakpoint or pause); applying an
   edit never implicitly pauses or resumes it. A delta targets one exact loaded
   module ID/load generation and one compiler generation, not merely an MVID.
+- Source breakpoints can be configured before execution. Once a remote target
+  is running, explicitly pause and wait for `stopped` before changing them.
+  The adapter does not hide a pause/resume sequence inside `setBreakpoints`.
   Multiple loaded instances sharing that MVID are unsupported.
 - Update 1-64 existing methods with unchanged signature, attributes and parameters.
   Local-free methods and the narrow primitive-local profile below are supported.
@@ -114,10 +118,11 @@ rejection or justify retaining its old compiler baseline.
 After `launch.remote` connects, `dotnet/info` reports `sessionId`,
 `framingVersion` (1), `remote.modelVersion` (7), and the authenticated
 `remote.features`. Require both `hotReload-v1` and `hotReload-lease-v1` before
-using a held lease. The pinned Android arm64 `11.0.0` GA profile and the
-pinned Android RC1 profiles can advertise both, as can the pinned RC1 native
-host. Ordinary desktop `launch`/`attach` do not expose this handshake. On
-Android, use the matching model-7 agent and exact runtime, DBI, and DAC assets.
+using a held lease. The pinned Android RC1 and arm64 `11.0.0` GA profiles,
+Mac Catalyst arm64 `11.0.0` GA, and the pinned native hosts (macOS arm64 RC1
+and GA, Linux RC1) can advertise both. Ordinary desktop `launch`/`attach`
+do not expose this handshake. Use the matching model-7 agent and exact
+runtime, DBI, and DAC assets.
 
 `dotnet/hotReloadStatus` returns:
 
@@ -185,7 +190,7 @@ and acknowledgment run on the existing sole execution owner.
 ## Held execution/update lease
 
 The additional `hotReload-lease-v1` capability is offered on the exact
-native-host and Android CoreCLR profiles, not Apple. It is intended for a producer that must exclude
+native-host and Android CoreCLR profiles. It is intended for a producer that must exclude
 all execution and competing updates of one module from before opening or
 preparing its compiler session through acknowledgment or discard.
 
@@ -306,8 +311,16 @@ two generations under actual held leases, execution/competing-update exclusion,
 fixed acquisition generation after apply, and real owned termination or tunnel
 loss while held. Cleanup verifies that no owned target or credentials remain.
 It is also included in the
-full native-host suite. The exact qualified macOS arm64 RC1 runtime was exercised;
-other host tuples require their own gate.
+full native-host suite. The exact macOS arm64 RC1 and `11.0.0` GA runtimes were
+exercised. A GA run selects `--runtime-directory PATH/11.0.0 --case hot-reload`
+in the native-host runner. On the GA iOS simulator, a real module-load callback
+set and read back flags 7, but the held-lease check returned
+`HotReloadStackUnavailable` at a MAUI source breakpoint. No update was applied;
+the Simulator profile does not advertise either Hot Reload feature.
+The signed GA Mac Catalyst MAUI fixture hit the same source breakpoint, read
+back flags 7, acquired a held lease and applied a delta that changed the
+running app's result from 41 to 42 without changing its PID. Both features
+are advertised for that exact Catalyst profile.
 
 `--case primitive-locals` selects the two-generation nullable instance-handler
 gate on both routes. It retains the page, executes 1/tap:1 -> 3/tap:3 ->

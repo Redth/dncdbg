@@ -17,7 +17,7 @@ internal static class RemoteProviderFactory
             !Directory.Exists(options.AssetsPath) || options.StartupTimeoutSeconds is < 1 or > 300)
             throw new ArgumentException("Remote launch requires target, assetsPath, outputPath and a bounded startup timeout.");
         RemoteTargetArguments target = options.Target;
-        if (new object?[] { target.NativeHost, target.Commands, target.Ssh, target.Android, target.Apple }.Count(x => x != null) != 1)
+        if (new object?[] { target.NativeHost, target.Commands, target.Ssh, target.Android, target.Apple, target.MacCatalyst }.Count(x => x != null) != 1)
             throw new ArgumentException("Select exactly one typed remote target configuration.");
         var installation = new ApplicationInstallation();
         return () =>
@@ -31,6 +31,8 @@ internal static class RemoteProviderFactory
                     Path.Combine(options.AssetsPath, "dncdbg-agent.json"), installation, options.OutputPath),
                 "appleSimulator" when target.Apple != null => new AppleSimulatorProvider(target.Apple,
                     Path.Combine(options.AssetsPath, "dncdbg-agent.json"), installation),
+                "macCatalyst" when target.MacCatalyst != null => new MacCatalystAppProvider(target.MacCatalyst,
+                    Path.Combine(options.AssetsPath, "dncdbg-agent.json"), options.OutputPath),
                 _ => throw new PlatformNotSupportedException("Unknown target provider or incompatible typed configuration."),
             };
             if (target.Provider == "appleDevice" && provider.Profile?.Runtime.Platform != "iOSDevice")
